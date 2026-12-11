@@ -2,6 +2,10 @@
 
 Built for **Theme 1: Win the merchant's payment mix** (*With MDR chargeable, acceptance is a revenue business again*).
 
+## Live Demo
+- **Frontend (Vercel):** [https://paytm-smartmix.vercel.app/](https://paytm-smartmix.vercel.app/)
+- **ML Backend API (Render):** [https://smartmixpayment.onrender.com/api/health](https://smartmixpayment.onrender.com/api/health)
+
 ## What It Does
 **Paytm SmartMix** is an AI-powered checkout and payment-mix optimization engine embedded across Paytm POS, Dynamic QR, Soundbox, and PPSL Online Checkout. Instead of letting merchants disable credit/EMI acceptance out of MDR fear—or burn unnecessary MDR on low-ticket orders that convert on 0% UPI—SmartMix maximizes **merchant net profit after MDR** per transaction.
 
