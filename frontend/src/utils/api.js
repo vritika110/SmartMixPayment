@@ -1,14 +1,37 @@
 const API_BASE = '/api';
+const RENDER_DIRECT_BASE = 'https://smartmixpayment.onrender.com/api';
+
+async function fetchJson(url, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+      signal: controller.signal,
+      ...options,
+    });
+    if (!res.ok) {
+      throw new Error(`API ${url} failed with ${res.status}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 async function request(path, options = {}) {
-  const res = await fetch(`${API_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
-    ...options,
-  });
-  if (!res.ok) {
-    throw new Error(`API ${path} failed with ${res.status}`);
+  try {
+    return await fetchJson(`${API_BASE}${path}`, options, 12000);
+  } catch (err) {
+    // If Vercel edge rewrite timed out during a Render cold start, wake Render directly
+    const isBrowserProd =
+      typeof window !== 'undefined' &&
+      !['localhost', '127.0.0.1'].includes(window.location.hostname);
+    if (isBrowserProd) {
+      return await fetchJson(`${RENDER_DIRECT_BASE}${path}`, options, 45000);
+    }
+    throw err;
   }
-  return res.json();
 }
 
 export const smartMixApi = {
