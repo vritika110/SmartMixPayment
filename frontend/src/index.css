@@ -1,0 +1,30 @@
+@import "tailwindcss";
+
+@theme {
+  --color-paytm-navy: #002970;
+  --color-paytm-cyan: #00BAF2;
+  --color-paytm-ice: #E8F7FD;
+  --color-paytm-canvas: #F5F8FD;
+  --color-paytm-green: #00B87C;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: #F5F8FD;
+  color: #101828;
+}
+
+@keyframes soundwave {
+  0%, 100% {
+    transform: scaleY(0.35);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.soundwave-bar {
+  animation: soundwave 0.9s ease-in-out infinite;
+  transform-origin: bottom;
+}
