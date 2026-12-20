@@ -5,10 +5,13 @@ import {
   Sparkles,
   ArrowUpRight,
   Store,
-  Cpu,
   AlertTriangle,
   CheckCircle2,
   IndianRupee,
+  Sliders,
+  Users,
+  Landmark,
+  Cpu,
 } from 'lucide-react';
 
 const RAIL_META = [
@@ -19,28 +22,49 @@ const RAIL_META = [
   { id: 'credit_card', label: 'Credit Card', mdr: '1.85% MDR', color: '#6366F1' },
 ];
 
+const STRATEGY_OPTIONS = [
+  { id: 'static', label: 'Static UPI' },
+  { id: 'rules', label: 'Simple Rules' },
+  { id: 'ai', label: 'SmartMix ML' },
+];
+
 function formatINR(val) {
-  return `₹${Math.round(val).toLocaleString('en-IN')}`;
+  return `₹${Math.round(val || 0).toLocaleString('en-IN')}`;
 }
 
 export function MerchantCopilotView({
   merchant,
   ablation,
   transactions,
-  aiEnabled,
-  setAiEnabled,
+  strategy,
+  setStrategy,
+  maxMdrCap,
+  setMaxMdrCap,
   dpdpConsent,
   setDpdpConsent,
   onOpenCheckout,
+  onOpenModelCard,
 }) {
   if (!merchant || !ablation) return null;
 
-  const activeStats = aiEnabled ? ablation.ai_on : ablation.ai_off;
-  const mix = merchant.baseline_mix || {};
+  const activeStats =
+    strategy === 'ai'
+      ? ablation.ai_on
+      : strategy === 'rules'
+      ? ablation.rule_based || ablation.ai_off
+      : ablation.ai_off;
+
+  const activeMix = activeStats.rail_mix_pct || merchant.baseline_mix || {};
+  const vsRules = ablation.vs_rules || { incremental_net_profit_inr: 0, mdr_saved_inr: 0, conversion_lift_pct: 0 };
+  const simMeta = ablation.simulation_meta || { sessions_scored: 500 };
+
+  const paytmBps = Math.round(
+    ((activeStats.paytm_rev_inr || 0) / Math.max(activeStats.gmv_inr || 1, 1)) * 10000
+  );
 
   return (
     <div className="space-y-5">
-      {/* Merchant Context & AI Ablation Header */}
+      {/* Merchant Context & 3-Way Strategy Header */}
       <div className="bg-white rounded-2xl border border-[#DCE7F7] p-5 shadow-[0_4px_20px_rgba(0,41,112,0.05)]">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
           <div className="flex items-start gap-3.5">
@@ -65,8 +89,32 @@ export function MerchantCopilotView({
             </div>
           </div>
 
-          {/* Ablation & DPDP Toggles */}
-          <div className="flex flex-wrap items-center gap-3">
+          {/* 3-Way Strategy Switcher & Controls */}
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex items-center bg-[#F1F5F9] p-1 rounded-xl border border-[#E2E8F0]">
+              {STRATEGY_OPTIONS.map((opt) => {
+                const active = strategy === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setStrategy(opt.id)}
+                    className={`px-3 py-1.5 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                      active
+                        ? opt.id === 'ai'
+                          ? 'bg-[#002970] text-white shadow-sm'
+                          : opt.id === 'rules'
+                          ? 'bg-[#D97706] text-white shadow-sm'
+                          : 'bg-[#BE123C] text-white shadow-sm'
+                        : 'text-[#475467] hover:text-[#002970]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <button
               type="button"
               onClick={() => setDpdpConsent(!dpdpConsent)}
@@ -77,20 +125,7 @@ export function MerchantCopilotView({
               }`}
             >
               <ShieldCheck className="w-4 h-4" />
-              DPDP Consent: {dpdpConsent ? 'Granted' : 'Minimal'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setAiEnabled(!aiEnabled)}
-              className={`inline-flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition shadow-sm cursor-pointer ${
-                aiEnabled
-                  ? 'bg-[#002970] text-white hover:bg-[#001F54]'
-                  : 'bg-[#FFF1F2] text-[#BE123C] border border-[#FECDD3] hover:bg-[#FFE4E6]'
-              }`}
-            >
-              <Cpu className="w-4 h-4 text-[#00BAF2]" />
-              {aiEnabled ? 'SmartMix AI: ON' : 'SmartMix AI: OFF (Static)'}
+              DPDP: {dpdpConsent ? 'ON' : 'Minimal'}
             </button>
 
             <button
@@ -104,34 +139,72 @@ export function MerchantCopilotView({
           </div>
         </div>
 
-        {/* Remove AI Test Banner */}
-        <div
-          className={`mt-4 rounded-xl px-4 py-2.5 text-xs flex items-center justify-between gap-3 border ${
-            aiEnabled
-              ? 'bg-[#F0F9FF] border-[#BAE6FD] text-[#002970]'
-              : 'bg-[#FFF7ED] border-[#FED7AA] text-[#9A3412]'
-          }`}
-        >
-          <div className="flex items-center gap-2">
-            {aiEnabled ? (
+        {/* Max MDR Cap Guardrail Slider + Model-Driven Ablation Banner */}
+        <div className="mt-4 grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+          <div
+            className={`lg:col-span-8 rounded-xl px-4 py-3 text-xs flex items-center gap-2.5 border ${
+              strategy === 'ai'
+                ? 'bg-[#F0F9FF] border-[#BAE6FD] text-[#002970]'
+                : strategy === 'rules'
+                ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
+                : 'bg-[#FFF1F2] border-[#FECDD3] text-[#9F1239]'
+            }`}
+          >
+            {strategy === 'ai' ? (
               <Sparkles className="w-4 h-4 text-[#00BAF2] shrink-0" />
             ) : (
-              <AlertTriangle className="w-4 h-4 text-[#EA580C] shrink-0" />
+              <AlertTriangle className="w-4 h-4 shrink-0" />
             )}
-            <span>
-              {aiEnabled ? (
+            <span className="leading-relaxed">
+              {strategy === 'ai' ? (
                 <>
-                  <strong>AI Uplift Active:</strong> Dynamically promoting No-Cost EMI & Credit Line on UPI on high-ticket
-                  carts while keeping low-ticket checkouts on 0% MDR UPI.
+                  <strong>SmartMix ML Active ({simMeta.sessions_scored}-session model sim):</strong> Beats{' '}
+                  <strong>Static UPI</strong> by <strong>+{formatINR(ablation.lift.incremental_net_profit_inr)}/mo</strong> and
+                  beats naive <strong>Simple Rules (&ge; ₹2,500 EMI)</strong> by{' '}
+                  <strong>{vsRules.incremental_net_profit_inr >= 0 ? '+' : ''}{formatINR(vsRules.incremental_net_profit_inr)}/mo</strong>
+                  {vsRules.mdr_saved_inr > 0 && ` while saving ${formatINR(vsRules.mdr_saved_inr)} MDR`}.
+                </>
+              ) : strategy === 'rules' ? (
+                <>
+                  <strong>Simple Rule Mode (&ldquo;EMI if &ge; ₹2,500&rdquo;):</strong> Blindly pushes EMI without checking
+                  buyer liquidity or margin — leaves{' '}
+                  <strong>{formatINR(Math.max(0, vsRules.incremental_net_profit_inr))}/mo</strong> on the table vs. SmartMix ML
+                  {vsRules.mdr_saved_inr > 0 && ` and burns ${formatINR(vsRules.mdr_saved_inr)} extra MDR`}.
                 </>
               ) : (
                 <>
-                  <strong>AI Removed (Static Mode):</strong> Without elasticity scoring, high-ticket buyers drop off on
-                  Standard UPI limits (-14.4% conversion) and net profit falls by{' '}
-                  <strong>{formatINR(ablation.lift.incremental_net_profit_inr)}/mo</strong>.
+                  <strong>AI Removed (Static UPI):</strong> High-ticket buyers drop off when bank balance is tight — net
+                  profit falls by <strong>{formatINR(ablation.lift.incremental_net_profit_inr)}/mo</strong> vs. SmartMix ML.
                 </>
               )}
             </span>
+          </div>
+
+          {/* Merchant Trust Control: Max MDR Cap Guardrail */}
+          <div className="lg:col-span-4 rounded-xl bg-[#FAFBFD] border border-[#DCE7F7] px-4 py-2.5 flex flex-col justify-center">
+            <div className="flex items-center justify-between text-[11px] mb-1">
+              <span className="font-bold text-[#002970] flex items-center gap-1.5">
+                <Sliders className="w-3.5 h-3.5 text-[#00BAF2]" />
+                Merchant Max MDR Cap
+              </span>
+              <span className="font-extrabold px-2 py-0.5 rounded-full bg-[#E8F7FD] text-[#002970]">
+                &le; {maxMdrCap.toFixed(1)}%
+              </span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.1}
+              value={maxMdrCap}
+              onChange={(e) => setMaxMdrCap(Number(e.target.value))}
+              className="w-full accent-[#002970] cursor-pointer"
+            />
+            <div className="flex justify-between text-[10px] text-[#64748B] mt-0.5">
+              <span>0% (UPI only)</span>
+              <span>Blended: {activeStats.blended_mdr_pct ?? 0}%</span>
+              <span>2.0% (All)</span>
+            </div>
           </div>
         </div>
       </div>
@@ -149,8 +222,10 @@ export function MerchantCopilotView({
             {formatINR(activeStats.net_profit_inr)}
           </div>
           <div className="mt-1 text-xs font-semibold text-[#00B87C]">
-            {aiEnabled
-              ? `+${formatINR(ablation.lift.incremental_net_profit_inr)} (+${ablation.lift.net_profit_lift_pct}%) vs AI Off`
+            {strategy === 'ai'
+              ? `+${formatINR(ablation.lift.incremental_net_profit_inr)} (+${ablation.lift.net_profit_lift_pct}%) vs Static`
+              : strategy === 'rules'
+              ? `vs SmartMix: ${vsRules.incremental_net_profit_inr >= 0 ? '-' : '+'}${formatINR(Math.abs(vsRules.incremental_net_profit_inr))}`
               : 'Baseline static margin (credit suppressed)'}
           </div>
         </div>
@@ -166,8 +241,10 @@ export function MerchantCopilotView({
             {formatINR(activeStats.gmv_inr)}
           </div>
           <div className="mt-1 text-xs font-semibold text-[#0284C7]">
-            {aiEnabled
-              ? `+${formatINR(ablation.lift.incremental_gmv_inr)} incremental credit/EMI GMV`
+            {strategy === 'ai'
+              ? `+${formatINR(ablation.lift.incremental_gmv_inr)} (+${ablation.lift.incremental_gmv_pct}%) vs Static`
+              : strategy === 'rules'
+              ? 'Static threshold misses low-ticket & margin logic'
               : 'Losing high-ticket sales to cart drop-off'}
           </div>
         </div>
@@ -183,7 +260,8 @@ export function MerchantCopilotView({
             {activeStats.checkout_conversion_pct}%
           </div>
           <div className="mt-1 text-xs text-[#475467]">
-            MDR Paid: <span className="font-semibold text-[#101828]">{formatINR(activeStats.mdr_paid_inr)}</span>
+            MDR Paid: <span className="font-semibold text-[#101828]">{formatINR(activeStats.mdr_paid_inr)}</span>{' '}
+            <span className="text-[#64748B]">({activeStats.blended_mdr_pct ?? 0}%)</span>
           </div>
         </div>
 
@@ -191,16 +269,128 @@ export function MerchantCopilotView({
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-[#B8D4F8]">Paytm Net Acceptance Rev</span>
             <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#00BAF2] text-[#002970]">
-              MDR Engine
+              {paytmBps} bps
             </span>
           </div>
           <div className="mt-2 text-2xl font-extrabold">
-            {aiEnabled ? `+${formatINR(ablation.lift.paytm_incremental_revenue_inr)}` : '₹0'}
+            {formatINR(activeStats.paytm_rev_inr ?? 0)}
           </div>
           <div className="mt-1 text-xs text-[#CFE4FF]">
-            {aiEnabled
-              ? 'Incremental net take-rate/mo on this merchant'
-              : 'Turn AI ON to unlock chargeable acceptance mix'}
+            {strategy === 'ai'
+              ? `+${formatINR(ablation.lift.paytm_incremental_revenue_inr)}/mo vs Static UPI`
+              : 'Acceptance revenue under active strategy'}
+          </div>
+        </div>
+      </div>
+
+      {/* 3-Way Comparison Strip + 3-Sided Win-Win Economics */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <div className="lg:col-span-7 bg-white rounded-2xl border border-[#DCE7F7] p-4 shadow-sm">
+          <div className="flex items-center justify-between mb-3">
+            <div>
+              <h3 className="text-sm font-bold text-[#002970]">3-Way Ablation Proof (Same 500 Checkouts)</h3>
+              <p className="text-[11px] text-[#64748B]">Proves ML beats both Static UPI and naive &ge; ₹2,500 Rules</p>
+            </div>
+            <button
+              type="button"
+              onClick={onOpenModelCard}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#F5F8FD] hover:bg-[#E8F7FD] border border-[#DCE7F7] text-[11px] font-bold text-[#002970] transition cursor-pointer"
+            >
+              <Cpu className="w-3.5 h-3.5 text-[#00BAF2]" />
+              Model Card
+            </button>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs border-collapse">
+              <thead>
+                <tr className="border-b border-[#EFF4FA] text-[11px] text-[#64748B]">
+                  <th className="py-1.5 pr-2 font-semibold">Strategy</th>
+                  <th className="py-1.5 px-2 font-semibold">Conv.</th>
+                  <th className="py-1.5 px-2 font-semibold">Blended MDR</th>
+                  <th className="py-1.5 px-2 font-semibold">Merchant Profit</th>
+                  <th className="py-1.5 pl-2 font-semibold text-right">Paytm Rev</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#F1F5F9]">
+                {[
+                  { id: 'static', name: 'Static UPI (AI Off)', data: ablation.ai_off },
+                  { id: 'rules', name: 'Simple Rules (≥ ₹2.5k)', data: ablation.rule_based },
+                  { id: 'ai', name: 'SmartMix ML (Capped)', data: ablation.ai_on },
+                ].map((row) => {
+                  if (!row.data) return null;
+                  const isCurrent = strategy === row.id;
+                  return (
+                    <tr
+                      key={row.id}
+                      onClick={() => setStrategy(row.id)}
+                      className={`cursor-pointer transition ${
+                        isCurrent ? 'bg-[#F0F9FF]' : 'hover:bg-[#FAFBFD]'
+                      }`}
+                    >
+                      <td className="py-2 pr-2 font-bold text-[#002970] flex items-center gap-1.5">
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            row.id === 'ai'
+                              ? 'bg-[#00B87C]'
+                              : row.id === 'rules'
+                              ? 'bg-[#D97706]'
+                              : 'bg-[#BE123C]'
+                          }`}
+                        />
+                        {row.name}
+                      </td>
+                      <td className="py-2 px-2 font-semibold text-[#334155]">
+                        {row.data.checkout_conversion_pct}%
+                      </td>
+                      <td className="py-2 px-2 text-[#475467]">
+                        {row.data.blended_mdr_pct ?? 0}% ({formatINR(row.data.mdr_paid_inr)})
+                      </td>
+                      <td className="py-2 px-2 font-bold text-[#047857]">
+                        {formatINR(row.data.net_profit_inr)}
+                      </td>
+                      <td className="py-2 pl-2 font-bold text-[#002970] text-right">
+                        {formatINR(row.data.paytm_rev_inr)}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        {/* 3-Sided Win-Win Ecosystem Card */}
+        <div className="lg:col-span-5 bg-white rounded-2xl border border-[#DCE7F7] p-4 shadow-sm flex flex-col justify-between">
+          <div>
+            <h3 className="text-sm font-bold text-[#002970]">3-Sided Win-Win Economics</h3>
+            <p className="text-[11px] text-[#64748B] mb-3">Why every player in the Paytm ecosystem says yes</p>
+          </div>
+          <div className="space-y-2.5 text-xs">
+            <div className="rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] p-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-[#047857]">
+                <Store className="w-4 h-4" />
+                Merchant Wins
+              </div>
+              <span className="font-extrabold text-[#047857]">
+                +{formatINR(ablation.lift.incremental_net_profit_inr)}/mo
+              </span>
+            </div>
+            <div className="rounded-xl bg-[#E8F7FD] border border-[#BDE9FA] p-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-[#002970]">
+                <Landmark className="w-4 h-4 text-[#00BAF2]" />
+                Paytm Wins
+              </div>
+              <span className="font-extrabold text-[#002970]">
+                +{formatINR(ablation.lift.paytm_incremental_revenue_inr)}/mo
+              </span>
+            </div>
+            <div className="rounded-xl bg-[#EEF2FF] border border-[#C7D2FE] p-2.5 flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-bold text-[#3730A3]">
+                <Users className="w-4 h-4" />
+                Customer Wins
+              </div>
+              <span className="font-semibold text-[#3730A3] text-right">0% EMI &amp; 2x RuPay Points</span>
+            </div>
           </div>
         </div>
       </div>
@@ -211,38 +401,32 @@ export function MerchantCopilotView({
         <div className="lg:col-span-5 bg-white rounded-2xl border border-[#DCE7F7] p-5 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <div>
-              <h3 className="text-sm font-bold text-[#002970]">Optimized Payment Mix</h3>
-              <p className="text-xs text-[#475467]">Share of GMV by acceptance rail & MDR tier</p>
+              <h3 className="text-sm font-bold text-[#002970]">Model-Driven Payment Mix</h3>
+              <p className="text-xs text-[#475467]">
+                Simulated GMV share under <strong>{STRATEGY_OPTIONS.find((s) => s.id === strategy)?.label}</strong>
+              </p>
             </div>
             <span className="text-[11px] font-semibold px-2.5 py-1 rounded-lg bg-[#F5F8FD] text-[#002970]">
-              5 Rails
+              Cap &le; {maxMdrCap.toFixed(1)}%
             </span>
           </div>
 
           <div className="space-y-3.5">
             {RAIL_META.map((rail) => {
-              const baseShare = mix[rail.id] || 10;
-              const adjustedShare = aiEnabled
-                ? rail.id === 'upi_standard'
-                  ? Math.max(30, baseShare - 11)
-                  : baseShare + (rail.id === 'no_cost_emi' ? 5 : 2)
-                : rail.id === 'upi_standard'
-                ? Math.min(82, baseShare + 16)
-                : Math.max(2, baseShare - 4);
-
+              const share = activeMix[rail.id] ?? 0;
               return (
                 <div key={rail.id}>
                   <div className="flex items-center justify-between text-xs mb-1">
                     <span className="font-semibold text-[#101828]">{rail.label}</span>
                     <div className="flex items-center gap-2">
                       <span className="text-[11px] text-[#64748B]">{rail.mdr}</span>
-                      <span className="font-bold text-[#002970] w-9 text-right">{adjustedShare}%</span>
+                      <span className="font-bold text-[#002970] w-9 text-right">{share}%</span>
                     </div>
                   </div>
                   <div className="w-full h-2.5 rounded-full bg-[#EFF4FA] overflow-hidden">
                     <div
                       className="h-full rounded-full transition-all duration-500"
-                      style={{ width: `${adjustedShare}%`, backgroundColor: rail.color }}
+                      style={{ width: `${share}%`, backgroundColor: rail.color }}
                     />
                   </div>
                 </div>
@@ -273,11 +457,20 @@ export function MerchantCopilotView({
             {transactions.map((txn) => (
               <div
                 key={txn.id}
-                className="rounded-xl border border-[#E6EEF9] bg-[#FAFBFD] p-3.5 hover:border-[#00BAF2] transition"
+                className={`rounded-xl border p-3.5 transition ${
+                  txn.is_rescue
+                    ? 'border-[#FDE68A] bg-[#FFFBEB] hover:border-[#F59E0B]'
+                    : 'border-[#E6EEF9] bg-[#FAFBFD] hover:border-[#00BAF2]'
+                }`}
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-xs font-bold text-[#002970]">{txn.id}</span>
+                    {txn.is_rescue && (
+                      <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-full bg-[#F59E0B] text-white">
+                        Rescued
+                      </span>
+                    )}
                     <span className="text-xs font-semibold px-2 py-0.5 rounded-md bg-[#E8F7FD] text-[#002970]">
                       {txn.rail_name}
                     </span>

@@ -36,6 +36,7 @@ async function request(path, options = {}) {
 
 export const smartMixApi = {
   health: () => request('/health'),
+  getModelCard: () => request('/model-card'),
   getMerchants: () => request('/merchants'),
   getTransactions: (merchantId) =>
     request(`/transactions${merchantId ? `?merchant_id=${encodeURIComponent(merchantId)}` : ''}`),
@@ -49,7 +50,12 @@ export const smartMixApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  getAblation: (merchantId) => request(`/ablation/${encodeURIComponent(merchantId)}`),
-  getSoundboxBrief: (merchantId, language = 'hinglish') =>
-    request(`/soundbox-brief/${encodeURIComponent(merchantId)}?language=${encodeURIComponent(language)}`),
+  getAblation: (merchantId, maxMdrCapPct = 1.5) =>
+    request(
+      `/ablation/${encodeURIComponent(merchantId)}?max_mdr_cap_pct=${encodeURIComponent(maxMdrCapPct)}`
+    ),
+  getSoundboxBrief: (merchantId, language = 'hinglish', maxMdrCapPct = 1.5) =>
+    request(
+      `/soundbox-brief/${encodeURIComponent(merchantId)}?language=${encodeURIComponent(language)}&max_mdr_cap_pct=${encodeURIComponent(maxMdrCapPct)}`
+    ),
 };

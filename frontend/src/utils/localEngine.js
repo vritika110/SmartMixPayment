@@ -251,42 +251,273 @@ function getMerchant(merchantId) {
   return DEFAULT_MERCHANTS.find((m) => m.id === merchantId) || DEFAULT_MERCHANTS[0];
 }
 
-export function computeLocalAblation(merchantId) {
+const RULE_THRESHOLD_INR = 2500;
+
+export const DEFAULT_MODEL_CARD = {
+  model_name: 'Paytm SmartMix Edge Calibration (Syncing Render ML...)',
+  algorithm: 'Per-rail StandardScaler + L2 LogisticRegression (5 calibrated classifiers)',
+  total_sessions: 3000,
+  train_sessions: 2400,
+  test_sessions: 600,
+  split: '80/20 stratified holdout',
+  avg_roc_auc: 0.765,
+  avg_brier_score: 0.172,
+  features: [
+    'log10_cart_value',
+    'merchant_gross_margin_ratio',
+    'merchant_mcc_code',
+    'has_rupay_credit_dpdp',
+    'has_credit_line_dpdp',
+    'upi_liquidity_score_dpdp',
+    'is_weekend',
+  ],
+  rail_metrics: [
+    { rail_id: 'upi_standard', rail_name: 'Standard UPI', roc_auc: 0.753, brier_score: 0.124, accuracy_pct: 83.2 },
+    { rail_id: 'rupay_credit_upi', rail_name: 'RuPay Credit UPI', roc_auc: 0.777, brier_score: 0.171, accuracy_pct: 74.5 },
+    { rail_id: 'credit_line_upi', rail_name: 'UPI Credit Line', roc_auc: 0.77, brier_score: 0.193, accuracy_pct: 69.0 },
+    { rail_id: 'no_cost_emi', rail_name: 'No-Cost EMI', roc_auc: 0.865, brier_score: 0.143, accuracy_pct: 80.7 },
+    { rail_id: 'credit_card', rail_name: 'Credit Card', roc_auc: 0.66, brier_score: 0.229, accuracy_pct: 62.7 },
+  ],
+  data_transparency:
+    'MVP is trained on 3,000 calibrated synthetic Indian checkout sessions reflecting MCC ticket curves and liquidity elasticity. In the 45-day PPSL pilot, these are replaced with anonymized live TPAP/PA conversion logs, merchant MDR rate cards, and OEM subvention feeds.',
+  guardrails: [
+    'Zero blocking or surcharging on standard bank-account P2M UPI.',
+    'DPDP fallback drops user-level rail & liquidity features when consent is disabled.',
+    'Merchant-controlled Max Blended MDR Cap filters or demotes high-fee rails.',
+    '3-way ablation proves SmartMix ML beats both Static UPI and naive >₹2,500 Rules.',
+  ],
+};
+
+// Deterministic PRNG (Mulberry32) so local fallback simulation matches smoothly across renders
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function randNormal(rng) {
+  const u1 = Math.max(1e-7, rng());
+  const u2 = rng();
+  return Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+}
+
+function buildReasonChips(rail, effMdr, upliftPct, withinCap, maxMdrCapPct, cartValue, liquidity, dpdpConsent) {
+  const chips = [];
+  if (rail.id === 'upi_standard') {
+    chips.push('0% MDR', 'Instant settle');
+    if (liquidity >= 0.72 && dpdpConsent) chips.push('High bank liquidity');
+    else if (cartValue < 2000) chips.push('Margin shielded');
+  } else {
+    if (upliftPct >= 5) chips.push(`+${upliftPct.toFixed(1)}% conv vs UPI`);
+    else if (upliftPct <= -2) chips.push(`${upliftPct.toFixed(1)}% vs UPI`);
+    if (rail.id === 'rupay_credit_upi' && effMdr === 0) chips.push('0% ≤ ₹2k exempt');
+    else if ((rail.brand_subvention_pct || 0) > 0) chips.push(`Brand saves ${rail.brand_subvention_pct.toFixed(1)}% MDR`);
+    else if (effMdr > 0) chips.push(`${effMdr.toFixed(2)}% eff. MDR`);
+    if (liquidity <= 0.45 && dpdpConsent) chips.push('Helps tight cashflow');
+    if (!withinCap) chips.push(`Over ${maxMdrCapPct.toFixed(1)}% cap`);
+  }
+  return chips.slice(0, 3);
+}
+
+function buildRescueOffer(cartValue, marginRatio, railResults) {
+  const emiRow = railResults.find((r) => r.rail_id === 'no_cost_emi');
+  const creditRow = railResults.find((r) => r.rail_id === 'credit_line_upi');
+  const rupayRow = railResults.find((r) => r.rail_id === 'rupay_credit_upi');
+  const options = [];
+
+  if (emiRow && emiRow.eligible && cartValue >= 2500) {
+    const monthly = Math.round(cartValue / 3);
+    options.push({
+      id: 'rescue_emi',
+      rail_id: 'no_cost_emi',
+      title: `Pay ₹${monthly.toLocaleString('en-IN')}/mo × 3 (No-Cost EMI)`,
+      subtitle: 'Brand co-funds 1.2% MDR • ₹0 extra interest for buyer',
+      customer_benefit: `Cuts upfront hit by ₹${Math.round(cartValue - monthly).toLocaleString('en-IN')}`,
+      mdr_cost_inr: emiRow.mdr_cost_inr,
+      saved_profit_inr: Math.max(0, emiRow.net_margin_if_converted_inr),
+      badge: 'Best Save',
+    });
+  }
+
+  if (cartValue >= 1000) {
+    const upiPart = Math.min(2000, Math.round((cartValue * 0.35) / 50) * 50);
+    const creditPart = Number((cartValue - upiPart).toFixed(2));
+    const secondRail =
+      (creditRow && creditRow.eligible && creditRow) ||
+      (rupayRow && rupayRow.eligible && rupayRow) ||
+      railResults.find((r) => r.rail_id === 'credit_card');
+    if (secondRail) {
+      const effSplitMdr = Number((creditPart * (secondRail.effective_mdr_pct / 100)).toFixed(2));
+      const netSaved = Number((cartValue * marginRatio - effSplitMdr).toFixed(2));
+      options.push({
+        id: 'rescue_split',
+        rail_id: secondRail.rail_id,
+        title: `Split: ₹${Math.round(upiPart).toLocaleString('en-IN')} UPI + ₹${Math.round(creditPart).toLocaleString('en-IN')} ${secondRail.short_name}`,
+        subtitle: `0% MDR on UPI slice • Blended MDR drops to ${((effSplitMdr / cartValue) * 100).toFixed(2)}%`,
+        customer_benefit: 'Smaller immediate bank debit',
+        mdr_cost_inr: effSplitMdr,
+        saved_profit_inr: Math.max(0, netSaved),
+        badge: 'Low MDR Split',
+      });
+    }
+  }
+
+  if (options.length === 0) {
+    const rupayOk = rupayRow && rupayRow.eligible;
+    const target = rupayOk ? rupayRow : railResults[0];
+    options.push({
+      id: 'rescue_rewards',
+      rail_id: target.rail_id,
+      title: rupayOk ? 'Switch to RuPay Credit on UPI (0% MDR)' : 'Complete with 1-Tap Standard UPI',
+      subtitle: rupayOk ? '₹0 small-ticket exemption + 2x reward points' : 'Zero fee instant checkout • keep the order',
+      customer_benefit: '2x points / zero surcharge',
+      mdr_cost_inr: target.mdr_cost_inr,
+      saved_profit_inr: Math.max(0, target.net_margin_if_converted_inr),
+      badge: '0% MDR Save',
+    });
+  }
+
+  return {
+    headline: `Wait! Save this ₹${Math.round(cartValue).toLocaleString('en-IN')} order instead of losing ₹${Math.round(cartValue * marginRatio).toLocaleString('en-IN')} profit`,
+    options,
+  };
+}
+
+export function computeLocalAblation(merchantId, maxMdrCapPct = 1.5) {
   const merchant = getMerchant(merchantId);
-  const baseGmv = merchant.monthly_gmv;
+  const rng = mulberry32(2026 + merchant.mcc_code * 101 + 7);
+  const nSessions = 500;
+  const ats = merchant.avg_ticket_size;
   const margin = merchant.gross_margin_pct / 100;
+  const baseGmv = merchant.monthly_gmv;
+  const sigma = 0.72;
+  const mu = Math.log(Math.max(ats, 300)) - 0.5 * sigma * sigma;
 
-  const aiOffGmv = Math.round(baseGmv * 0.91);
-  const aiOffMdr = Math.round(aiOffGmv * 0.0052);
-  const aiOffNet = Math.round(aiOffGmv * margin - aiOffMdr);
+  const sessions = [];
+  let staticRawGmv = 0;
 
-  const aiOnGmv = Math.round(baseGmv * 1.14);
-  const aiOnMdr = Math.round(aiOnGmv * 0.0068);
-  const aiOnNet = Math.round(aiOnGmv * margin - aiOnMdr);
+  for (let i = 0; i < nSessions; i += 1) {
+    const ticket = Math.min(45000, Math.max(250, Math.exp(mu + sigma * randNormal(rng))));
+    const logT = Math.log10(ticket);
+    const hasRupay = rng() < 0.58 ? 1 : 0;
+    const hasLine = rng() < 0.46 ? 1 : 0;
+    const liq = Math.min(0.96, Math.max(0.1, 0.5 + 0.22 * randNormal(rng) - 0.12 * Math.max(0, logT - 3.3)));
+    const wknd = rng() < (merchant.weekend_boost ? 0.45 : 0.28) ? 1 : 0;
 
-  const incGmv = aiOnGmv - aiOffGmv;
-  const incProfit = aiOnNet - aiOffNet;
+    const probs = RAILS.map((rail) => {
+      if (rail.id === 'upi_standard') return sigmoid(2.5 - 1.35 * (logT - 3.0) + 2.4 * (liq - 0.5) - 0.2 * wknd);
+      if (rail.id === 'rupay_credit_upi') return sigmoid(-0.6 + 0.65 * (logT - 3.0) + 2.2 * hasRupay - 0.7 * (liq - 0.5) + 0.25 * wknd);
+      if (rail.id === 'credit_line_upi') return sigmoid(-0.9 + 0.85 * (logT - 3.1) + 2.3 * hasLine - 1.35 * (liq - 0.5) + 0.15 * wknd);
+      if (rail.id === 'no_cost_emi') return sigmoid(-3.0 + 2.4 * (ticket >= 2500 ? 1 : 0) + 1.35 * Math.max(0, logT - 3.3) - 1.6 * (liq - 0.5) + 0.45 * hasRupay + 0.25 * wknd);
+      return sigmoid(-0.8 + 0.8 * (logT - 3.1) + 0.6 * hasRupay - 0.85 * (liq - 0.5) + 0.15 * wknd);
+    });
+
+    const elig = RAILS.map((rail) => {
+      if (ticket < rail.min_ticket) return false;
+      if (rail.id === 'rupay_credit_upi' && !hasRupay) return false;
+      if (rail.id === 'credit_line_upi' && !hasLine) return false;
+      return true;
+    });
+
+    const effMdr = RAILS.map((rail) => {
+      if (rail.id === 'rupay_credit_upi' && ticket <= (rail.small_ticket_exempt_limit || 0)) return 0;
+      return Math.max(0, rail.mdr_pct - (rail.brand_subvention_pct || 0));
+    });
+
+    staticRawGmv += probs[0] * ticket;
+    sessions.push({ ticket, probs, elig, effMdr });
+  }
+
+  const volumeScale = (baseGmv * 0.92) / Math.max(staticRawGmv, 1);
+
+  const summarize = (chooser) => {
+    let rawGmv = 0;
+    let rawMdr = 0;
+    let rawPaytm = 0;
+    let probSum = 0;
+    const railGmv = [0, 0, 0, 0, 0];
+
+    for (const s of sessions) {
+      const idx = chooser(s);
+      const p = s.probs[idx];
+      const eg = p * s.ticket;
+      rawGmv += eg;
+      rawMdr += eg * (s.effMdr[idx] / 100);
+      rawPaytm += eg * (RAILS[idx].paytm_take_rate_bps / 10000);
+      probSum += p;
+      railGmv[idx] += eg;
+    }
+
+    const gmv = Math.round(rawGmv * volumeScale);
+    const mdrPaid = Math.round(rawMdr * volumeScale);
+    const netProfit = Math.round(gmv * margin - mdrPaid);
+    const paytmRev = Math.round(rawPaytm * volumeScale);
+    const mix = {};
+    let total = 0;
+    RAILS.forEach((r, idx) => {
+      const pct = Math.round((railGmv[idx] / Math.max(rawGmv, 1)) * 100);
+      mix[r.id] = pct;
+      total += pct;
+    });
+    mix.upi_standard = Math.max(0, mix.upi_standard + (100 - total));
+
+    return {
+      gmv_inr: gmv,
+      mdr_paid_inr: mdrPaid,
+      blended_mdr_pct: Number(((mdrPaid / Math.max(gmv, 1)) * 100).toFixed(2)),
+      net_profit_inr: netProfit,
+      checkout_conversion_pct: Number(((probSum / nSessions) * 100).toFixed(1)),
+      paytm_rev_inr: paytmRev,
+      rail_mix_pct: mix,
+    };
+  };
+
+  const aiOff = summarize(() => 0);
+  const ruleBased = summarize((s) => (s.ticket >= RULE_THRESHOLD_INR ? 3 : 0));
+  const aiOn = summarize((s) => {
+    if (s.probs[0] >= 0.84 && s.ticket < 2000) return 0;
+    let bestIdx = 0;
+    let bestScore = -1e12;
+    RAILS.forEach((_, j) => {
+      if (j !== 0 && (!s.elig[j] || s.effMdr[j] > maxMdrCapPct + 1e-6)) return;
+      const score = s.probs[j] * (s.ticket * margin - s.ticket * (s.effMdr[j] / 100));
+      if (score > bestScore) {
+        bestScore = score;
+        bestIdx = j;
+      }
+    });
+    return bestIdx;
+  });
+
+  const incGmv = aiOn.gmv_inr - aiOff.gmv_inr;
+  const incProfit = aiOn.net_profit_inr - aiOff.net_profit_inr;
 
   return {
     merchant_id: merchantId,
-    ai_off: {
-      gmv_inr: aiOffGmv,
-      mdr_paid_inr: aiOffMdr,
-      net_profit_inr: aiOffNet,
-      checkout_conversion_pct: 74.2,
+    simulation_meta: {
+      sessions_scored: nSessions,
+      model_driven: true,
+      max_mdr_cap_pct: Number(maxMdrCapPct.toFixed(2)),
     },
-    ai_on: {
-      gmv_inr: aiOnGmv,
-      mdr_paid_inr: aiOnMdr,
-      net_profit_inr: aiOnNet,
-      checkout_conversion_pct: 88.6,
-    },
+    ai_off: aiOff,
+    rule_based: ruleBased,
+    ai_on: aiOn,
     lift: {
       incremental_gmv_inr: incGmv,
-      incremental_gmv_pct: Number(((incGmv / aiOffGmv) * 100).toFixed(1)),
+      incremental_gmv_pct: Number(((incGmv / Math.max(aiOff.gmv_inr, 1)) * 100).toFixed(1)),
       incremental_net_profit_inr: incProfit,
-      net_profit_lift_pct: Number(((incProfit / aiOffNet) * 100).toFixed(1)),
-      paytm_incremental_revenue_inr: Math.round(incGmv * 0.0082),
+      net_profit_lift_pct: Number(((incProfit / Math.max(aiOff.net_profit_inr, 1)) * 100).toFixed(1)),
+      paytm_incremental_revenue_inr: aiOn.paytm_rev_inr - aiOff.paytm_rev_inr,
+    },
+    vs_rules: {
+      incremental_net_profit_inr: aiOn.net_profit_inr - ruleBased.net_profit_inr,
+      mdr_saved_inr: ruleBased.mdr_paid_inr - aiOn.mdr_paid_inr,
+      conversion_lift_pct: Number((aiOn.checkout_conversion_pct - ruleBased.checkout_conversion_pct).toFixed(1)),
     },
   };
 }
@@ -296,9 +527,16 @@ export function computeLocalOptimize({
   cart_value = 6800,
   customer_profile_id = 'emi_seeker',
   ai_enabled = true,
+  strategy = null,
+  max_mdr_cap_pct = 1.5,
   dpdp_consent = true,
   is_weekend = true,
 }) {
+  const activeStrategy = ['ai', 'rules', 'static'].includes(strategy)
+    ? strategy
+    : ai_enabled
+    ? 'ai'
+    : 'static';
   const merchant = getMerchant(merchant_id);
   const profile =
     DEFAULT_CUSTOMER_PROFILES.find((p) => p.id === customer_profile_id) ||
@@ -334,6 +572,7 @@ export function computeLocalOptimize({
       rail.id === 'rupay_credit_upi' && cart_value <= (rail.small_ticket_exempt_limit || 0)
         ? 0
         : Math.max(0, rail.mdr_pct - (rail.brand_subvention_pct || 0));
+    const withinCap = effMdr <= max_mdr_cap_pct + 1e-6;
     const mdrCost = Number((cart_value * (effMdr / 100)).toFixed(2));
     const netIfConv = Number((cart_value * marginRatio - mdrCost).toFixed(2));
     const uplift = rail.id !== 'upi_standard' ? rawProb - baselineUpiProb : 0;
@@ -355,6 +594,7 @@ export function computeLocalOptimize({
       short_name: rail.short_name,
       badge: rail.badge,
       eligible,
+      within_mdr_cap: withinCap,
       conversion_prob: Number((rawProb * 100).toFixed(1)),
       uplift_pct: Number((uplift * 100).toFixed(1)),
       gross_mdr_pct: rail.mdr_pct,
@@ -364,62 +604,97 @@ export function computeLocalOptimize({
       net_margin_if_converted_inr: netIfConv,
       expected_net_profit_inr: expProfit,
       paytm_net_revenue_inr: Number((cart_value * (rail.paytm_take_rate_bps / 10000)).toFixed(2)),
+      paytm_take_rate_bps: rail.paytm_take_rate_bps,
       settlement: rail.settlement,
       accent: rail.accent,
       nudge,
+      reason_chips: buildReasonChips(rail, effMdr, uplift * 100, withinCap, max_mdr_cap_pct, cart_value, liquidity, dpdp_consent),
       recommended: false,
     };
   });
 
+  const upiOnly = railResults.find((r) => r.rail_id === 'upi_standard');
+  const emiRow = railResults.find((r) => r.rail_id === 'no_cost_emi');
+  const cardRow = railResults.find((r) => r.rail_id === 'credit_card');
+  const rulePick = cart_value >= RULE_THRESHOLD_INR ? (emiRow.eligible ? emiRow : cardRow) : upiOnly;
+
+  const cappedEligible = railResults.filter((r) => r.eligible && r.within_mdr_cap);
+  const mlPool = cappedEligible.length ? cappedEligible : [upiOnly];
+  const mlTop =
+    baselineUpiProb >= 0.84 && cart_value < 2000
+      ? upiOnly
+      : [...mlPool].sort((a, b) => b.expected_net_profit_inr - a.expected_net_profit_inr)[0];
+
   let ranked;
   let decisionSummary;
-  if (ai_enabled) {
-    const upiRow = railResults.find((r) => r.rail_id === 'upi_standard');
-    if (baselineUpiProb >= 0.84 && cart_value < 2000) {
-      ranked = [...railResults].sort((a, b) =>
-        a.rail_id === 'upi_standard' ? -1 : b.rail_id === 'upi_standard' ? 1 : b.expected_net_profit_inr - a.expected_net_profit_inr
-      );
-      decisionSummary = `Standard UPI conversion is already ${upiRow.conversion_prob}%. SmartMix protects merchant margin by prioritizing 0% MDR UPI first.`;
+  if (activeStrategy === 'ai') {
+    ranked = [...railResults].sort((a, b) => {
+      if (a.rail_id === mlTop.rail_id) return -1;
+      if (b.rail_id === mlTop.rail_id) return 1;
+      if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+      if (a.within_mdr_cap !== b.within_mdr_cap) return a.within_mdr_cap ? -1 : 1;
+      return b.expected_net_profit_inr - a.expected_net_profit_inr;
+    });
+    if (mlTop.rail_id === 'upi_standard') {
+      decisionSummary =
+        max_mdr_cap_pct < 0.9 && cart_value >= RULE_THRESHOLD_INR
+          ? `MDR Cap Guardrail (${max_mdr_cap_pct.toFixed(1)}%) active: high-fee rails demoted, keeping 0% MDR Standard UPI first to protect merchant margin.`
+          : `Standard UPI conversion is already ${upiOnly.conversion_prob}%. SmartMix protects merchant margin by prioritizing 0% MDR UPI first.`;
     } else {
-      ranked = [...railResults].sort((a, b) =>
-        a.eligible !== b.eligible ? (a.eligible ? -1 : 1) : b.expected_net_profit_inr - a.expected_net_profit_inr
-      );
-      const top = ranked[0];
-      decisionSummary = `Promoted ${top.short_name}: +${Math.max(0, top.uplift_pct).toFixed(1)}% conversion lift adds ₹${Math.round(top.expected_net_profit_inr).toLocaleString('en-IN')} expected net profit after ₹${Math.round(top.mdr_cost_inr).toLocaleString('en-IN')} MDR.`;
+      decisionSummary = `Promoted ${mlTop.short_name}: +${Math.max(0, mlTop.uplift_pct).toFixed(1)}% conversion lift adds ₹${Math.round(mlTop.expected_net_profit_inr).toLocaleString('en-IN')} expected net profit after ₹${Math.round(mlTop.mdr_cost_inr).toLocaleString('en-IN')} MDR (within ${max_mdr_cap_pct.toFixed(1)}% cap).`;
     }
+  } else if (activeStrategy === 'rules') {
+    ranked = [...railResults].sort((a, b) => {
+      if (a.rail_id === rulePick.rail_id) return -1;
+      if (b.rail_id === rulePick.rail_id) return 1;
+      if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+      return b.expected_net_profit_inr - a.expected_net_profit_inr;
+    });
+    const vsMl = mlTop.expected_net_profit_inr - rulePick.expected_net_profit_inr;
+    decisionSummary =
+      vsMl > 5
+        ? `Simple Rule (EMI if ≥ ₹2,500) blindly picked ${rulePick.short_name}. SmartMix ML beats it by +₹${Math.round(vsMl).toLocaleString('en-IN')} expected net profit here.`
+        : `Simple Rule (EMI if ≥ ₹2,500) picked ${rulePick.short_name} without checking liquidity, gross margin, or merchant MDR cap.`;
   } else {
     const staticOrder = ['upi_standard', 'credit_card', 'rupay_credit_upi', 'credit_line_upi', 'no_cost_emi'];
     ranked = [...railResults].sort((a, b) => staticOrder.indexOf(a.rail_id) - staticOrder.indexOf(b.rail_id));
-    decisionSummary = 'AI Off (Static Mode): Checkout defaults blindly to Standard UPI without elasticity scoring, causing high-ticket drop-offs when immediate bank liquidity is low.';
+    decisionSummary = 'Static Mode (AI Off): Checkout defaults blindly to Standard UPI without elasticity scoring, causing high-ticket drop-offs when immediate bank liquidity is low.';
   }
 
   if (ranked[0]) ranked[0].recommended = true;
-  const topAiOn = railResults.filter((r) => r.eligible).sort((a, b) => b.expected_net_profit_inr - a.expected_net_profit_inr)[0];
-  const upiOnly = railResults.find((r) => r.rail_id === 'upi_standard');
 
   return {
     merchant,
     cart_value,
-    ai_enabled,
+    ai_enabled: activeStrategy === 'ai',
+    strategy: activeStrategy,
+    max_mdr_cap_pct: Number(max_mdr_cap_pct.toFixed(2)),
     dpdp_consent,
     model_info: {
       name: 'Paytm SmartMix Edge Calibration (Syncing Render ML...)',
       training_samples: 3000,
+      test_samples: 600,
+      avg_roc_auc: DEFAULT_MODEL_CARD.avg_roc_auc,
     },
     decision_summary: decisionSummary,
     ablation_delta: {
-      ai_on_expected_profit_inr: topAiOn.expected_net_profit_inr,
+      ai_on_expected_profit_inr: mlTop.expected_net_profit_inr,
+      rules_expected_profit_inr: rulePick.expected_net_profit_inr,
       ai_off_expected_profit_inr: upiOnly.expected_net_profit_inr,
-      profit_lift_inr: Number((topAiOn.expected_net_profit_inr - upiOnly.expected_net_profit_inr).toFixed(2)),
-      conversion_lift_pct: Number((topAiOn.conversion_prob - upiOnly.conversion_prob).toFixed(1)),
+      profit_lift_inr: Number((mlTop.expected_net_profit_inr - upiOnly.expected_net_profit_inr).toFixed(2)),
+      profit_vs_rules_inr: Number((mlTop.expected_net_profit_inr - rulePick.expected_net_profit_inr).toFixed(2)),
+      conversion_lift_pct: Number((mlTop.conversion_prob - upiOnly.conversion_prob).toFixed(1)),
+      rule_rail_name: rulePick.short_name,
+      ml_rail_name: mlTop.short_name,
     },
+    rescue_offer: buildRescueOffer(cart_value, marginRatio, railResults),
     rails: ranked,
   };
 }
 
-export function computeLocalSoundboxBrief(merchantId, language = 'hinglish') {
+export function computeLocalSoundboxBrief(merchantId, language = 'hinglish', maxMdrCapPct = 1.5) {
   const merchant = getMerchant(merchantId);
-  const sim = computeLocalAblation(merchantId);
+  const sim = computeLocalAblation(merchantId, maxMdrCapPct);
   const extraGmvK = Math.round(sim.lift.incremental_gmv_inr / 4000);
   const extraProfitK = Math.round(sim.lift.incremental_net_profit_inr / 4000);
   const extraMdr = Math.round((sim.ai_on.mdr_paid_inr - sim.ai_off.mdr_paid_inr) / 4);
@@ -429,14 +704,14 @@ export function computeLocalSoundboxBrief(merchantId, language = 'hinglish') {
     en: {
       speech_lang: 'en-IN',
       title: 'Weekly SmartMix AI CFO Brief (English)',
-      transcript: `Namaste ${merchant.name}. This week Paytm SmartMix unlocked ₹${extraGmvK},000 in extra Credit and No-Cost EMI sales above ₹${ats.toLocaleString('en-IN')}. Even after ₹${extraMdr.toLocaleString('en-IN')} net MDR, your store kept ₹${extraProfitK},000 more take-home profit. Recommend keeping Weekend Auto-EMI ON.`,
-      action_label: 'Enable Weekend Auto-EMI Nudge (₹2,500+)',
+      transcript: `Namaste ${merchant.name}. This week Paytm SmartMix unlocked ₹${extraGmvK},000 in extra Credit and No-Cost EMI sales above ₹${ats.toLocaleString('en-IN')}. Even after ₹${extraMdr.toLocaleString('en-IN')} net MDR (capped at ${maxMdrCapPct.toFixed(1)}%), your store kept ₹${extraProfitK},000 more take-home profit. Recommend keeping Weekend Auto-EMI ON.`,
+      action_label: 'Lock MDR Cap & Keep Auto-EMI ON',
     },
     hinglish: {
       speech_lang: 'hi-IN',
       title: 'Weekly SmartMix AI CFO Brief (Hinglish)',
-      transcript: `Namaste ${merchant.name}. Iss hafte SmartMix AI ne ₹${ats.toLocaleString('en-IN')} se upar wale orders par RuPay Credit aur No-Cost EMI se ₹${extraGmvK},000 ki extra sale dilayi. Sirf ₹${extraMdr.toLocaleString('en-IN')} MDR katne ke baad bhi aapka net munafa ₹${extraProfitK},000 badha hai. Weekend rush ke liye Auto-EMI toggle ON rakhein?`,
-      action_label: 'Weekend Auto-EMI Nudge ON Karein',
+      transcript: `Namaste ${merchant.name}. Iss hafte SmartMix AI ne ₹${ats.toLocaleString('en-IN')} se upar wale orders par RuPay Credit aur No-Cost EMI se ₹${extraGmvK},000 ki extra sale dilayi. Sirf ₹${extraMdr.toLocaleString('en-IN')} MDR katne ke baad bhi aapka net munafa ₹${extraProfitK},000 badha hai. MDR cap ${maxMdrCapPct.toFixed(1)}% par safe hai — Weekend Auto-EMI ON rakhein?`,
+      action_label: 'MDR Cap Lock & Auto-EMI ON Karein',
     },
     hi: {
       speech_lang: 'hi-IN',
@@ -461,6 +736,7 @@ export function computeLocalSoundboxBrief(merchantId, language = 'hinglish') {
   return {
     merchant_id: merchantId,
     language,
+    max_mdr_cap_pct: Number(maxMdrCapPct.toFixed(2)),
     ...(scripts[language] || scripts.hinglish),
     weekly_kpis: {
       incremental_gmv_inr: extraGmvK * 1000,

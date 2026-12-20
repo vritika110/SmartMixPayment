@@ -15,9 +15,11 @@ export function SoundboxAdvisorView({
   brief,
   language,
   onChangeLanguage,
+  maxMdrCap = 1.5,
+  onApplyRecommendation,
+  ruleApplied = false,
 }) {
   const [speaking, setSpeaking] = useState(false);
-  const [actionEnabled, setActionEnabled] = useState(false);
 
   if (!merchant || !brief) return null;
 
@@ -163,21 +165,21 @@ export function SoundboxAdvisorView({
           <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-[#EFF4FA]">
             <div className="flex items-center gap-2 text-xs text-[#475467]">
               <Sparkles className="w-4 h-4 text-[#00BAF2] shrink-0" />
-              <span>AI Recommendation based on last 7 days conversion elasticity</span>
+              <span>Active Guardrail: Blended MDR Cap &le; {maxMdrCap.toFixed(1)}%</span>
             </div>
             <button
               type="button"
-              onClick={() => setActionEnabled(!actionEnabled)}
+              onClick={onApplyRecommendation}
               className={`inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-extrabold transition cursor-pointer ${
-                actionEnabled
+                ruleApplied
                   ? 'bg-[#ECFDF5] text-[#047857] border border-[#A7F3D0]'
                   : 'bg-[#002970] text-white hover:bg-[#001F54]'
               }`}
             >
-              {actionEnabled ? (
+              {ruleApplied ? (
                 <>
                   <CheckCircle2 className="w-4 h-4" />
-                  Rule Active for Weekend Rush
+                  Cap Locked (&le; {maxMdrCap.toFixed(1)}%) &amp; Auto-EMI ON
                 </>
               ) : (
                 <>

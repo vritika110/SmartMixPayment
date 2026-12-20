@@ -11,10 +11,18 @@ import {
   Wallet,
   BadgePercent,
   AlertCircle,
+  LifeBuoy,
+  XCircle,
+  Sliders,
 } from 'lucide-react';
 import { playSoundboxChimeAndSpeak } from '../utils/soundboxAudio';
 
 const QUICK_TICKETS = [450, 1650, 4800, 18500, 32000];
+const STRATEGY_OPTIONS = [
+  { id: 'static', label: 'Static' },
+  { id: 'rules', label: 'Rules' },
+  { id: 'ai', label: 'SmartMix AI' },
+];
 
 function railIcon(railId) {
   switch (railId) {
@@ -40,8 +48,10 @@ export function PaytmCheckoutSimulator({
   onSelectProfile,
   cartValue,
   onChangeCartValue,
-  aiEnabled,
-  onToggleAi,
+  strategy,
+  onChangeStrategy,
+  maxMdrCap,
+  onChangeMaxMdrCap,
   dpdpConsent,
   onToggleDpdp,
   isWeekend,
@@ -52,8 +62,10 @@ export function PaytmCheckoutSimulator({
 }) {
   const [selectedRailId, setSelectedRailId] = useState(null);
   const [paymentReceipt, setPaymentReceipt] = useState(null);
+  const [showRescue, setShowRescue] = useState(false);
   const [paying, setPaying] = useState(false);
 
+  const aiEnabled = strategy === 'ai';
   const rails = optimization?.rails || [];
   const activeRailId =
     selectedRailId && rails.some((r) => r.rail_id === selectedRailId && r.eligible)
@@ -61,17 +73,26 @@ export function PaytmCheckoutSimulator({
       : rails.find((r) => r.recommended)?.rail_id || rails[0]?.rail_id;
 
   const activeRail = rails.find((r) => r.rail_id === activeRailId);
+  const rescueOffer = optimization?.rescue_offer;
+  const delta = optimization?.ablation_delta;
 
-  const handlePay = async () => {
-    if (!activeRail || paying) return;
+  const handlePay = async (railIdOverride = null, rescueMeta = null) => {
+    const targetRailId = railIdOverride || activeRail?.rail_id;
+    if (!targetRailId || paying) return;
     setPaying(true);
     try {
-      const result = await onCompletePayment(activeRail.rail_id);
+      const result = await onCompletePayment(targetRailId, rescueMeta);
+      setShowRescue(false);
       setPaymentReceipt(result);
       playSoundboxChimeAndSpeak(result.soundbox_announcement, 'hi-IN');
     } finally {
       setPaying(false);
     }
+  };
+
+  const resetCheckout = () => {
+    setPaymentReceipt(null);
+    setShowRescue(false);
   };
 
   return (
@@ -94,7 +115,7 @@ export function PaytmCheckoutSimulator({
           <select
             value={selectedMerchantId}
             onChange={(e) => {
-              setPaymentReceipt(null);
+              resetCheckout();
               setSelectedRailId(null);
               onSelectMerchant(e.target.value);
             }}
@@ -123,7 +144,7 @@ export function PaytmCheckoutSimulator({
             step={50}
             value={cartValue}
             onChange={(e) => {
-              setPaymentReceipt(null);
+              resetCheckout();
               onChangeCartValue(Number(e.target.value));
             }}
             className="w-full accent-[#00BAF2] cursor-pointer"
@@ -134,7 +155,7 @@ export function PaytmCheckoutSimulator({
                 key={amt}
                 type="button"
                 onClick={() => {
-                  setPaymentReceipt(null);
+                  resetCheckout();
                   onChangeCartValue(amt);
                 }}
                 className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition cursor-pointer ${
@@ -158,7 +179,7 @@ export function PaytmCheckoutSimulator({
                 key={prof.id}
                 type="button"
                 onClick={() => {
-                  setPaymentReceipt(null);
+                  resetCheckout();
                   setSelectedRailId(null);
                   onSelectProfile(prof.id);
                 }}
@@ -175,63 +196,121 @@ export function PaytmCheckoutSimulator({
           </div>
         </div>
 
-        {/* Toggles */}
-        <div className="grid grid-cols-3 gap-2 pt-1">
-          <button
-            type="button"
-            onClick={() => {
-              setPaymentReceipt(null);
-              onToggleAi(!aiEnabled);
-            }}
-            className={`rounded-xl py-2 px-2 text-[11px] font-bold border transition cursor-pointer ${
-              aiEnabled
-                ? 'bg-[#002970] text-white border-[#002970]'
-                : 'bg-[#FFF1F2] text-[#BE123C] border-[#FECDD3]'
-            }`}
-          >
-            AI: {aiEnabled ? 'ON' : 'OFF'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setPaymentReceipt(null);
-              onToggleDpdp(!dpdpConsent);
-            }}
-            className={`rounded-xl py-2 px-2 text-[11px] font-bold border transition cursor-pointer ${
-              dpdpConsent
-                ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
-                : 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]'
-            }`}
-          >
-            DPDP: {dpdpConsent ? 'ON' : 'OFF'}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setPaymentReceipt(null);
-              onToggleWeekend(!isWeekend);
-            }}
-            className={`rounded-xl py-2 px-2 text-[11px] font-bold border transition cursor-pointer ${
-              isWeekend
-                ? 'bg-[#E8F7FD] text-[#002970] border-[#00BAF2]'
-                : 'bg-[#F8FAFC] text-[#475467] border-[#E2E8F0]'
-            }`}
-          >
-            {isWeekend ? 'Weekend' : 'Weekday'}
-          </button>
+        {/* 3-Way Strategy Segmented Toggle */}
+        <div>
+          <label className="block text-xs font-semibold text-[#475467] mb-1.5">Checkout Ranking Strategy</label>
+          <div className="grid grid-cols-3 gap-1.5 bg-[#F1F5F9] p-1 rounded-xl border border-[#E2E8F0]">
+            {STRATEGY_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => {
+                  resetCheckout();
+                  setSelectedRailId(null);
+                  onChangeStrategy(opt.id);
+                }}
+                className={`py-2 rounded-lg text-[11px] font-bold transition cursor-pointer ${
+                  strategy === opt.id
+                    ? opt.id === 'ai'
+                      ? 'bg-[#002970] text-white shadow-sm'
+                      : opt.id === 'rules'
+                      ? 'bg-[#D97706] text-white shadow-sm'
+                      : 'bg-[#BE123C] text-white shadow-sm'
+                    : 'text-[#475467] hover:text-[#002970]'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        {/* Judge Telemetry Box */}
-        {optimization && (
-          <div className="rounded-xl bg-[#F5F8FD] border border-[#DCE7F7] p-3.5 text-xs space-y-1.5">
-            <div className="font-bold text-[#002970] flex items-center justify-between">
-              <span>Ablation Impact (This Checkout)</span>
-              <span className="text-[#00B87C]">
-                {optimization.ablation_delta.profit_lift_inr >= 0 ? '+' : ''}₹
-                {Math.round(optimization.ablation_delta.profit_lift_inr).toLocaleString('en-IN')} Profit Lift
+        {/* MDR Cap Guardrail + DPDP + Weekend */}
+        <div className="space-y-2.5 pt-1">
+          <div className="rounded-xl bg-[#FAFBFD] border border-[#DCE7F7] px-3 py-2">
+            <div className="flex items-center justify-between text-[11px] mb-1">
+              <span className="font-semibold text-[#002970] flex items-center gap-1.5">
+                <Sliders className="w-3.5 h-3.5 text-[#00BAF2]" />
+                Merchant Max MDR Cap
               </span>
+              <span className="font-extrabold text-[#002970]">&le; {maxMdrCap.toFixed(1)}%</span>
+            </div>
+            <input
+              type="range"
+              min={0}
+              max={2}
+              step={0.1}
+              value={maxMdrCap}
+              onChange={(e) => {
+                resetCheckout();
+                setSelectedRailId(null);
+                onChangeMaxMdrCap(Number(e.target.value));
+              }}
+              className="w-full accent-[#002970] cursor-pointer"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                resetCheckout();
+                onToggleDpdp(!dpdpConsent);
+              }}
+              className={`rounded-xl py-2 px-2 text-[11px] font-bold border transition cursor-pointer ${
+                dpdpConsent
+                  ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                  : 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]'
+              }`}
+            >
+              DPDP: {dpdpConsent ? 'ON' : 'Minimal'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                resetCheckout();
+                onToggleWeekend(!isWeekend);
+              }}
+              className={`rounded-xl py-2 px-2 text-[11px] font-bold border transition cursor-pointer ${
+                isWeekend
+                  ? 'bg-[#E8F7FD] text-[#002970] border-[#00BAF2]'
+                  : 'bg-[#F8FAFC] text-[#475467] border-[#E2E8F0]'
+              }`}
+            >
+              {isWeekend ? 'Weekend' : 'Weekday'}
+            </button>
+          </div>
+        </div>
+
+        {/* Judge 3-Way Telemetry Box */}
+        {optimization && (
+          <div className="rounded-xl bg-[#F5F8FD] border border-[#DCE7F7] p-3.5 text-xs space-y-2">
+            <div className="font-bold text-[#002970] flex items-center justify-between">
+              <span>This Checkout: ML vs Alternatives</span>
+              <span className="text-[#00B87C]">
+                {delta.profit_lift_inr >= 0 ? '+' : ''}₹{Math.round(delta.profit_lift_inr).toLocaleString('en-IN')} vs UPI
+              </span>
+            </div>
+            <div className="grid grid-cols-3 gap-1.5 text-[10px]">
+              <div className="rounded-lg bg-white border border-[#E2E8F0] p-2 text-center">
+                <div className="text-[#64748B]">Static UPI</div>
+                <div className="font-extrabold text-[#BE123C]">
+                  ₹{Math.round(delta.ai_off_expected_profit_inr).toLocaleString('en-IN')}
+                </div>
+              </div>
+              <div className="rounded-lg bg-white border border-[#E2E8F0] p-2 text-center">
+                <div className="text-[#64748B]">Rule &ge;₹2.5k</div>
+                <div className="font-extrabold text-[#D97706]">
+                  ₹{Math.round(delta.rules_expected_profit_inr).toLocaleString('en-IN')}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#ECFDF5] border border-[#A7F3D0] p-2 text-center">
+                <div className="text-[#047857]">SmartMix ML</div>
+                <div className="font-extrabold text-[#047857]">
+                  ₹{Math.round(delta.ai_on_expected_profit_inr).toLocaleString('en-IN')}
+                </div>
+              </div>
             </div>
             <p className="text-[#475467] leading-relaxed">{optimization.decision_summary}</p>
           </div>
@@ -284,6 +363,7 @@ export function PaytmCheckoutSimulator({
                 </div>
                 <div>
                   <div className="text-xs font-bold uppercase tracking-wider text-[#00B87C]">
+                    {paymentReceipt.transaction.is_rescue ? 'Cart Rescued • ' : ''}
                     Payment Successful • {paymentReceipt.transaction.id}
                   </div>
                   <div className="text-2xl font-extrabold text-[#002970] mt-1">
@@ -305,47 +385,113 @@ export function PaytmCheckoutSimulator({
                   </p>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 text-xs pt-1">
-                  <div className="rounded-xl bg-[#F8FAFC] p-2.5 border border-[#E2E8F0]">
-                    <div className="text-[#64748B]">Merchant MDR</div>
-                    <div className="font-bold text-[#DC2626]">
+                {/* 3-Sided Win-Win Receipt Breakdown */}
+                <div className="grid grid-cols-3 gap-2 text-xs pt-1">
+                  <div className="rounded-xl bg-[#FFF1F2] p-2.5 border border-[#FECDD3]">
+                    <div className="text-[10px] text-[#9F1239]">MDR Fee</div>
+                    <div className="font-bold text-[#BE123C]">
                       ₹{paymentReceipt.transaction.mdr_cost}
                     </div>
                   </div>
                   <div className="rounded-xl bg-[#ECFDF5] p-2.5 border border-[#A7F3D0]">
-                    <div className="text-[#047857]">Merchant Net Profit</div>
+                    <div className="text-[10px] text-[#047857]">Merchant Net</div>
                     <div className="font-bold text-[#047857]">
                       +₹{paymentReceipt.transaction.net_profit}
+                    </div>
+                  </div>
+                  <div className="rounded-xl bg-[#E8F7FD] p-2.5 border border-[#BDE9FA]">
+                    <div className="text-[10px] text-[#002970]">Paytm Rev</div>
+                    <div className="font-bold text-[#002970]">
+                      ₹{paymentReceipt.transaction.paytm_rev ?? 0}
                     </div>
                   </div>
                 </div>
 
                 <button
                   type="button"
-                  onClick={() => setPaymentReceipt(null)}
+                  onClick={resetCheckout}
                   className="w-full py-2.5 rounded-xl bg-[#002970] text-white text-xs font-bold hover:bg-[#001F54] transition cursor-pointer"
                 >
                   Run Another Checkout
                 </button>
               </div>
+            ) : showRescue && rescueOffer ? (
+              <div className="bg-white rounded-2xl border-2 border-[#F59E0B] p-4 space-y-3 shadow-md">
+                <div className="flex items-start gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-[#FEF3C7] text-[#D97706] flex items-center justify-center shrink-0">
+                    <LifeBuoy className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#D97706]">
+                      SmartMix Rescue Nudge
+                    </div>
+                    <h4 className="text-sm font-extrabold text-[#002970] leading-snug">
+                      {rescueOffer.headline}
+                    </h4>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  {rescueOffer.options.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={paying}
+                      onClick={() =>
+                        handlePay(opt.rail_id, {
+                          is_rescue: true,
+                          rescue_label: opt.title,
+                        })
+                      }
+                      className="w-full text-left rounded-xl border border-[#FDE68A] bg-[#FFFBEB] hover:bg-[#FEF3C7] p-3 transition cursor-pointer"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-[#002970]">{opt.title}</span>
+                        <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-full bg-[#00B87C] text-white shrink-0">
+                          {opt.badge}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#475467] mt-0.5">{opt.subtitle}</div>
+                      <div className="mt-1.5 flex items-center justify-between text-[11px] font-semibold">
+                        <span className="text-[#3730A3]">{opt.customer_benefit}</span>
+                        <span className="text-[#047857]">
+                          Saves +₹{Math.round(opt.saved_profit_inr).toLocaleString('en-IN')} profit
+                        </span>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setShowRescue(false)}
+                  className="w-full py-2 rounded-xl bg-[#F1F5F9] hover:bg-[#E2E8F0] text-[#475467] text-xs font-bold transition cursor-pointer"
+                >
+                  Back to Payment Options
+                </button>
+              </div>
             ) : (
               <>
-                {/* SmartMix AI / Static Banner */}
+                {/* SmartMix AI / Rules / Static Banner */}
                 <div
                   className={`rounded-xl px-3.5 py-2.5 text-xs flex items-center gap-2 border ${
-                    aiEnabled
+                    strategy === 'ai'
                       ? 'bg-[#E8F7FD] border-[#99E0FA] text-[#002970]'
+                      : strategy === 'rules'
+                      ? 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'
                       : 'bg-[#FFF1F2] border-[#FECDD3] text-[#9F1239]'
                   }`}
                 >
                   {aiEnabled ? (
                     <Sparkles className="w-4 h-4 text-[#00BAF2] shrink-0" />
                   ) : (
-                    <AlertCircle className="w-4 h-4 text-[#E11D48] shrink-0" />
+                    <AlertCircle className="w-4 h-4 shrink-0" />
                   )}
                   <span className="font-medium">
-                    {aiEnabled
-                      ? 'SmartMix AI ranked options for highest conversion & merchant net margin'
+                    {strategy === 'ai'
+                      ? `SmartMix AI ranked options for net profit (MDR cap ≤ ${maxMdrCap.toFixed(1)}%)`
+                      : strategy === 'rules'
+                      ? 'Simple Rule Mode: blindly pushes EMI on bills ≥ ₹2,500'
                       : 'Static Checkout (AI Off) — unoptimized ordering, high-ticket risk'}
                   </span>
                 </div>
@@ -371,9 +517,13 @@ export function PaytmCheckoutSimulator({
                               : 'bg-white border-[#E2E8F0] hover:border-[#94A3B8] cursor-pointer'
                           }`}
                         >
-                          {rail.recommended && aiEnabled && (
-                            <span className="absolute -top-2.5 right-3 text-[10px] font-extrabold uppercase tracking-wide px-2.5 py-0.5 rounded-full bg-[#00B87C] text-white shadow-sm">
-                              AI Recommended
+                          {rail.recommended && strategy !== 'static' && (
+                            <span
+                              className={`absolute -top-2.5 right-3 text-[10px] font-extrabold uppercase tracking-wide px-2.5 py-0.5 rounded-full text-white shadow-sm ${
+                                strategy === 'ai' ? 'bg-[#00B87C]' : 'bg-[#D97706]'
+                              }`}
+                            >
+                              {strategy === 'ai' ? 'AI Recommended' : 'Rule Pick'}
                             </span>
                           )}
 
@@ -397,6 +547,27 @@ export function PaytmCheckoutSimulator({
                                 <div className="text-[11px] text-[#475467] mt-0.5">
                                   {rail.eligible ? rail.nudge : 'Not linked / below minimum ticket size'}
                                 </div>
+
+                                {/* Explainable Reason Chips */}
+                                {rail.eligible && rail.reason_chips?.length > 0 && (
+                                  <div className="flex flex-wrap gap-1 mt-1.5">
+                                    {rail.reason_chips.map((chip) => {
+                                      const isWarn = chip.toLowerCase().includes('over');
+                                      return (
+                                        <span
+                                          key={chip}
+                                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded-md border ${
+                                            isWarn
+                                              ? 'bg-[#FFF1F2] text-[#BE123C] border-[#FECDD3]'
+                                              : 'bg-[#F8FAFC] text-[#475467] border-[#E2E8F0]'
+                                          }`}
+                                        >
+                                          {chip}
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                )}
                               </div>
                             </div>
                           </div>
@@ -408,13 +579,13 @@ export function PaytmCheckoutSimulator({
                                 Conv: <strong className="text-[#002970]">{rail.conversion_prob}%</strong>
                               </span>
                               <span className="text-[#475467]">
-                                Eff. MDR:{' '}
+                                MDR:{' '}
                                 <strong className={rail.effective_mdr_pct === 0 ? 'text-[#00B87C]' : 'text-[#101828]'}>
                                   {rail.effective_mdr_pct}% (₹{rail.mdr_cost_inr})
                                 </strong>
                               </span>
                               <span className="font-bold text-[#00B87C]">
-                                Exp. Net: ₹{Math.round(rail.expected_net_profit_inr).toLocaleString('en-IN')}
+                                Exp: ₹{Math.round(rail.expected_net_profit_inr).toLocaleString('en-IN')}
                               </span>
                             </div>
                           )}
@@ -424,16 +595,25 @@ export function PaytmCheckoutSimulator({
                   )}
                 </div>
 
-                {/* Paytm Cyan CTA Button */}
+                {/* Paytm Cyan CTA Button + Cancel/Rescue Trigger */}
                 <button
                   type="button"
                   disabled={!activeRail || paying}
-                  onClick={handlePay}
+                  onClick={() => handlePay()}
                   className="w-full py-3.5 rounded-2xl bg-[#00BAF2] hover:bg-[#00A8DC] text-[#002970] font-extrabold text-sm shadow-md transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
                   {paying
                     ? 'Processing via NPCI / PPSL...'
                     : `Pay ₹${Number(cartValue).toLocaleString('en-IN')} via ${activeRail?.short_name || 'Paytm'}`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setShowRescue(true)}
+                  className="w-full py-2.5 rounded-xl bg-white hover:bg-[#FFFBEB] text-[#9A3412] border border-[#FED7AA] font-bold text-xs transition flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <XCircle className="w-3.5 h-3.5" />
+                  Too Expensive / Cancel (Trigger Rescue Nudge)
                 </button>
               </>
             )}

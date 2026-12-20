@@ -1,13 +1,15 @@
 import React, { useEffect, useState } from 'react';
-import { BarChart3, Smartphone, Volume2, Activity } from 'lucide-react';
+import { BarChart3, Smartphone, Volume2, Activity, Cpu } from 'lucide-react';
 import { PaytmLogo, PaytmUpiBadge } from './components/PaytmLogo';
 import { MerchantCopilotView } from './components/MerchantCopilotView';
 import { PaytmCheckoutSimulator } from './components/PaytmCheckoutSimulator';
 import { SoundboxAdvisorView } from './components/SoundboxAdvisorView';
+import { ModelCardModal } from './components/ModelCardModal';
 import { smartMixApi } from './utils/api';
 import {
   DEFAULT_CUSTOMER_PROFILES,
   DEFAULT_MERCHANTS,
+  DEFAULT_MODEL_CARD,
   DEFAULT_TRANSACTIONS,
   computeLocalAblation,
   computeLocalOptimize,
@@ -23,17 +25,23 @@ const TABS = [
 export default function App() {
   const [activeTab, setActiveTab] = useState('copilot');
   const [health, setHealth] = useState(null);
+  const [modelCard, setModelCard] = useState(DEFAULT_MODEL_CARD);
+  const [showModelCard, setShowModelCard] = useState(false);
   const [backendStatus, setBackendStatus] = useState('warming');
   const [merchants, setMerchants] = useState(DEFAULT_MERCHANTS);
   const [customerProfiles, setCustomerProfiles] = useState(DEFAULT_CUSTOMER_PROFILES);
   const [selectedMerchantId, setSelectedMerchantId] = useState('m1');
   const [selectedProfile, setSelectedProfile] = useState('emi_seeker');
   const [cartValue, setCartValue] = useState(6800);
-  const [aiEnabled, setAiEnabled] = useState(true);
+  const [strategy, setStrategy] = useState('ai'); // 'static' | 'rules' | 'ai'
+  const [maxMdrCap, setMaxMdrCap] = useState(1.2);
   const [dpdpConsent, setDpdpConsent] = useState(true);
   const [isWeekend, setIsWeekend] = useState(true);
+  const [ruleApplied, setRuleApplied] = useState(false);
 
-  const [ablation, setAblation] = useState(() => computeLocalAblation('m1'));
+  const aiEnabled = strategy === 'ai';
+
+  const [ablation, setAblation] = useState(() => computeLocalAblation('m1', 1.2));
   const [transactions, setTransactions] = useState(() =>
     DEFAULT_TRANSACTIONS.filter((t) => t.merchant_id === 'm1')
   );
@@ -42,7 +50,8 @@ export default function App() {
       merchant_id: 'm1',
       cart_value: 6800,
       customer_profile_id: 'emi_seeker',
-      ai_enabled: true,
+      strategy: 'ai',
+      max_mdr_cap_pct: 1.2,
       dpdp_consent: true,
       is_weekend: true,
     })
@@ -50,7 +59,7 @@ export default function App() {
   const [optimizing, setOptimizing] = useState(false);
   const [language, setLanguage] = useState('hinglish');
   const [soundboxBrief, setSoundboxBrief] = useState(() =>
-    computeLocalSoundboxBrief('m1', 'hinglish')
+    computeLocalSoundboxBrief('m1', 'hinglish', 1.2)
   );
 
   // Connect & sync with live FastAPI ML backend (retries gracefully on Render cold starts)
@@ -60,12 +69,14 @@ export default function App() {
     async function bootstrap() {
       for (let attempt = 0; attempt < 4; attempt += 1) {
         try {
-          const [h, mData] = await Promise.all([
+          const [h, mData, card] = await Promise.all([
             smartMixApi.health(),
             smartMixApi.getMerchants(),
+            smartMixApi.getModelCard().catch(() => null),
           ]);
           if (cancelled) return;
           setHealth(h);
+          if (card) setModelCard(card);
           if (mData.merchants?.length) setMerchants(mData.merchants);
           if (mData.customer_profiles?.length) setCustomerProfiles(mData.customer_profiles);
           setBackendStatus('live');
@@ -91,13 +102,12 @@ export default function App() {
   // Load merchant ablation + transactions (instant local update + live API sync)
   useEffect(() => {
     let cancelled = false;
-    setAblation(computeLocalAblation(selectedMerchantId));
-    setTransactions(DEFAULT_TRANSACTIONS.filter((t) => t.merchant_id === selectedMerchantId));
+    setAblation(computeLocalAblation(selectedMerchantId, maxMdrCap));
 
     async function loadMerchantData() {
       try {
         const [abl, txns] = await Promise.all([
-          smartMixApi.getAblation(selectedMerchantId),
+          smartMixApi.getAblation(selectedMerchantId, maxMdrCap),
           smartMixApi.getTransactions(selectedMerchantId),
         ]);
         if (cancelled) return;
@@ -111,7 +121,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedMerchantId, backendStatus]);
+  }, [selectedMerchantId, maxMdrCap, backendStatus]);
+
+  // Reset merchant ledger fallback only when merchant changes
+  useEffect(() => {
+    setTransactions(DEFAULT_TRANSACTIONS.filter((t) => t.merchant_id === selectedMerchantId));
+    setRuleApplied(false);
+  }, [selectedMerchantId]);
 
   // Run checkout optimization whenever scenario changes
   useEffect(() => {
@@ -121,6 +137,8 @@ export default function App() {
       cart_value: cartValue,
       customer_profile_id: selectedProfile,
       ai_enabled: aiEnabled,
+      strategy,
+      max_mdr_cap_pct: maxMdrCap,
       dpdp_consent: dpdpConsent,
       is_weekend: isWeekend,
     };
@@ -142,16 +160,16 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedMerchantId, cartValue, selectedProfile, aiEnabled, dpdpConsent, isWeekend, backendStatus]);
+  }, [selectedMerchantId, cartValue, selectedProfile, strategy, aiEnabled, maxMdrCap, dpdpConsent, isWeekend, backendStatus]);
 
   // Load Soundbox CFO brief
   useEffect(() => {
     let cancelled = false;
-    setSoundboxBrief(computeLocalSoundboxBrief(selectedMerchantId, language));
+    setSoundboxBrief(computeLocalSoundboxBrief(selectedMerchantId, language, maxMdrCap));
 
     async function loadBrief() {
       try {
-        const brief = await smartMixApi.getSoundboxBrief(selectedMerchantId, language);
+        const brief = await smartMixApi.getSoundboxBrief(selectedMerchantId, language, maxMdrCap);
         if (!cancelled) setSoundboxBrief(brief);
       } catch {
         // Keep local calibrated brief seamlessly
@@ -161,11 +179,13 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [selectedMerchantId, language, backendStatus]);
+  }, [selectedMerchantId, language, maxMdrCap, backendStatus]);
 
   const currentMerchant = merchants.find((m) => m.id === selectedMerchantId) || merchants[0];
 
-  const handleCompletePayment = async (railId) => {
+  const handleCompletePayment = async (railId, rescueMeta = null) => {
+    const isRescue = Boolean(rescueMeta?.is_rescue);
+    const rescueLabel = rescueMeta?.rescue_label || null;
     try {
       const result = await smartMixApi.completeCheckout({
         merchant_id: selectedMerchantId,
@@ -173,8 +193,12 @@ export default function App() {
         rail_id: railId,
         customer_profile_id: selectedProfile,
         ai_enabled: aiEnabled,
+        strategy,
+        max_mdr_cap_pct: maxMdrCap,
         dpdp_consent: dpdpConsent,
         language,
+        is_rescue: isRescue,
+        rescue_label: rescueLabel,
       });
       const txns = await smartMixApi.getTransactions(selectedMerchantId);
       if (txns.transactions) setTransactions(txns.transactions);
@@ -183,6 +207,7 @@ export default function App() {
       const chosen =
         optimization?.rails?.find((r) => r.rail_id === railId) || optimization?.rails?.[0];
       const txnId = `TXN-${9042 + transactions.length}`;
+      const modeLabel = strategy === 'ai' ? 'SmartMix AI' : strategy === 'rules' ? 'Rule-Based' : 'Static';
       const record = {
         id: txnId,
         merchant_id: selectedMerchantId,
@@ -191,8 +216,14 @@ export default function App() {
         rail_name: chosen.name,
         mdr_cost: chosen.mdr_cost_inr,
         net_profit: chosen.net_margin_if_converted_inr,
+        paytm_rev: chosen.paytm_net_revenue_inr,
+        paytm_bps: chosen.paytm_take_rate_bps,
         uplift_pct: Math.max(0, chosen.uplift_pct),
-        ai_reason: `${chosen.short_name} selected (${aiEnabled ? 'SmartMix AI' : 'Static'}); conversion ${chosen.conversion_prob}%, net margin ₹${Math.round(chosen.net_margin_if_converted_inr).toLocaleString('en-IN')}.`,
+        is_rescue: isRescue,
+        strategy,
+        ai_reason: isRescue
+          ? `RESCUED abandoned cart via ${rescueLabel || chosen.short_name} — saved ₹${Math.round(chosen.net_margin_if_converted_inr).toLocaleString('en-IN')} net profit vs ₹0 lost order.`
+          : `${chosen.short_name} selected (${modeLabel}); conversion ${chosen.conversion_prob}%, net margin ₹${Math.round(chosen.net_margin_if_converted_inr).toLocaleString('en-IN')}.`,
         timestamp: 'Just now',
       };
       setTransactions((prev) => [record, ...prev]);
@@ -203,6 +234,12 @@ export default function App() {
         soundbox_announcement: `Paytm par ₹${Math.round(cartValue).toLocaleString('en-IN')} prapt hue — ${chosen.short_name} se. Aapka net munafa ₹${Math.round(chosen.net_margin_if_converted_inr).toLocaleString('en-IN')}.`,
       };
     }
+  };
+
+  const handleApplySoundboxRule = () => {
+    setStrategy('ai');
+    setIsWeekend(true);
+    setRuleApplied(true);
   };
 
   return (
@@ -269,11 +306,17 @@ export default function App() {
             merchant={currentMerchant}
             ablation={ablation}
             transactions={transactions}
-            aiEnabled={aiEnabled}
-            setAiEnabled={setAiEnabled}
+            strategy={strategy}
+            setStrategy={setStrategy}
+            maxMdrCap={maxMdrCap}
+            setMaxMdrCap={(val) => {
+              setMaxMdrCap(val);
+              setRuleApplied(false);
+            }}
             dpdpConsent={dpdpConsent}
             setDpdpConsent={setDpdpConsent}
             onOpenCheckout={() => setActiveTab('checkout')}
+            onOpenModelCard={() => setShowModelCard(true)}
           />
         )}
 
@@ -287,8 +330,13 @@ export default function App() {
             onSelectProfile={setSelectedProfile}
             cartValue={cartValue}
             onChangeCartValue={setCartValue}
-            aiEnabled={aiEnabled}
-            onToggleAi={setAiEnabled}
+            strategy={strategy}
+            onChangeStrategy={setStrategy}
+            maxMdrCap={maxMdrCap}
+            onChangeMaxMdrCap={(val) => {
+              setMaxMdrCap(val);
+              setRuleApplied(false);
+            }}
             dpdpConsent={dpdpConsent}
             onToggleDpdp={setDpdpConsent}
             isWeekend={isWeekend}
@@ -305,6 +353,9 @@ export default function App() {
             brief={soundboxBrief}
             language={language}
             onChangeLanguage={setLanguage}
+            maxMdrCap={maxMdrCap}
+            onApplyRecommendation={handleApplySoundboxRule}
+            ruleApplied={ruleApplied}
           />
         )}
       </main>
@@ -312,7 +363,7 @@ export default function App() {
       {/* Footer Status Bar */}
       <footer className="bg-white border-t border-[#DCE7F7] py-3 px-4 sm:px-6">
         <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-[#64748B]">
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Activity
               className={`w-3.5 h-3.5 ${
                 backendStatus === 'live' ? 'text-[#00B87C]' : 'text-[#00BAF2]'
@@ -320,17 +371,31 @@ export default function App() {
             />
             <span>
               {health
-                ? `${health.model} • ${health.training_samples.toLocaleString()} calibration sessions`
+                ? `${health.model} • Avg AUC ${health.avg_roc_auc ?? modelCard.avg_roc_auc} • ${health.training_samples.toLocaleString()} sessions`
                 : backendStatus === 'warming'
                 ? 'Edge calibration active • Waking live Render ML backend...'
                 : 'Edge Uplift Calibration Engine active (3,000-session weights)'}
             </span>
+            <button
+              type="button"
+              onClick={() => setShowModelCard(true)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-[#F5F8FD] hover:bg-[#E8F7FD] border border-[#DCE7F7] text-[#002970] font-bold transition cursor-pointer"
+            >
+              <Cpu className="w-3 h-3 text-[#00BAF2]" />
+              Model Card
+            </button>
           </div>
           <div>
             Regulatory Architecture: PPSL Final PA • NPCI Multi-Bank TPAP (Axis/HDFC/SBI/YES) • DPDP Consent Ready
           </div>
         </div>
       </footer>
+
+      <ModelCardModal
+        open={showModelCard}
+        onClose={() => setShowModelCard(false)}
+        modelCard={modelCard}
+      />
     </div>
   );
 }

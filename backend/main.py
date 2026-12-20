@@ -12,6 +12,7 @@ from ml_engine import (
     ENGINE,
     generate_soundbox_brief,
     get_merchant,
+    get_model_card,
     optimize_checkout,
     simulate_30_day_ablation,
 )
@@ -39,6 +40,8 @@ class OptimizeRequest(BaseModel):
     cart_value: float = Field(..., gt=0, le=500000)
     customer_profile_id: str = "emi_seeker"
     ai_enabled: bool = True
+    strategy: str | None = None  # "ai" | "rules" | "static"
+    max_mdr_cap_pct: float = Field(default=1.5, ge=0.0, le=3.0)
     dpdp_consent: bool = True
     is_weekend: bool = True
 
@@ -49,19 +52,32 @@ class CompleteCheckoutRequest(BaseModel):
     rail_id: str
     customer_profile_id: str = "emi_seeker"
     ai_enabled: bool = True
+    strategy: str | None = None
+    max_mdr_cap_pct: float = Field(default=1.5, ge=0.0, le=3.0)
     dpdp_consent: bool = True
     language: str = "hinglish"
+    is_rescue: bool = False
+    rescue_label: str | None = None
 
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
     """Return engine health and model metadata."""
+    card = get_model_card()
     return {
         "status": "ok",
         "model": ENGINE.model_name,
         "training_samples": ENGINE.training_samples,
+        "test_samples": ENGINE.test_samples,
+        "avg_roc_auc": card["avg_roc_auc"],
         "rails_count": len(RAILS),
     }
+
+
+@app.get("/api/model-card")
+def api_model_card() -> dict[str, Any]:
+    """Return transparent model card, held-out metrics, and pilot data mapping."""
+    return get_model_card()
 
 
 @app.get("/api/merchants")
@@ -95,6 +111,8 @@ def api_optimize_checkout(payload: OptimizeRequest) -> dict[str, Any]:
         ai_enabled=payload.ai_enabled,
         dpdp_consent=payload.dpdp_consent,
         is_weekend=payload.is_weekend,
+        strategy=payload.strategy,
+        max_mdr_cap_pct=payload.max_mdr_cap_pct,
     )
 
 
@@ -107,6 +125,8 @@ def api_complete_checkout(payload: CompleteCheckoutRequest) -> dict[str, Any]:
         customer_profile_id=payload.customer_profile_id,
         ai_enabled=payload.ai_enabled,
         dpdp_consent=payload.dpdp_consent,
+        strategy=payload.strategy,
+        max_mdr_cap_pct=payload.max_mdr_cap_pct,
     )
     chosen = next(
         (r for r in analysis["rails"] if r["rail_id"] == payload.rail_id),
@@ -114,6 +134,23 @@ def api_complete_checkout(payload: CompleteCheckoutRequest) -> dict[str, Any]:
     )
     merchant = get_merchant(payload.merchant_id)
     txn_id = f"TXN-{9042 + len(TRANSACTIONS)}"
+    mode_label = (
+        "SmartMix AI"
+        if analysis["strategy"] == "ai"
+        else "Rule-Based"
+        if analysis["strategy"] == "rules"
+        else "Static"
+    )
+
+    reason_text = (
+        f"RESCUED abandoned cart via {payload.rescue_label or chosen['short_name']} — "
+        f"saved ₹{chosen['net_margin_if_converted_inr']:,.0f} net profit vs ₹0 lost order."
+        if payload.is_rescue
+        else (
+            f"{chosen['short_name']} selected ({mode_label}); "
+            f"conversion {chosen['conversion_prob']}%, net margin ₹{chosen['net_margin_if_converted_inr']:,.0f}."
+        )
+    )
 
     record = {
         "id": txn_id,
@@ -123,11 +160,12 @@ def api_complete_checkout(payload: CompleteCheckoutRequest) -> dict[str, Any]:
         "rail_name": chosen["name"],
         "mdr_cost": chosen["mdr_cost_inr"],
         "net_profit": chosen["net_margin_if_converted_inr"],
+        "paytm_rev": chosen["paytm_net_revenue_inr"],
+        "paytm_bps": chosen["paytm_take_rate_bps"],
         "uplift_pct": max(0.0, chosen["uplift_pct"]),
-        "ai_reason": (
-            f"{chosen['short_name']} selected ({'SmartMix AI' if payload.ai_enabled else 'Static'}); "
-            f"conversion {chosen['conversion_prob']}%, net margin ₹{chosen['net_margin_if_converted_inr']:,.0f}."
-        ),
+        "is_rescue": payload.is_rescue,
+        "strategy": analysis["strategy"],
+        "ai_reason": reason_text,
         "timestamp": "Just now",
     }
     TRANSACTIONS.insert(0, record)
@@ -152,15 +190,23 @@ def api_complete_checkout(payload: CompleteCheckoutRequest) -> dict[str, Any]:
 
 
 @app.get("/api/ablation/{merchant_id}")
-def api_ablation(merchant_id: str) -> dict[str, Any]:
-    """Return 30-day AI Off vs AI On business impact metrics."""
-    return simulate_30_day_ablation(merchant_id)
+def api_ablation(
+    merchant_id: str,
+    max_mdr_cap_pct: float = Query(default=1.5, ge=0.0, le=3.0),
+) -> dict[str, Any]:
+    """Return model-driven 30-day Static vs Rules vs SmartMix ML business impact metrics."""
+    return simulate_30_day_ablation(merchant_id, max_mdr_cap_pct=max_mdr_cap_pct)
 
 
 @app.get("/api/soundbox-brief/{merchant_id}")
 def api_soundbox_brief(
     merchant_id: str,
     language: str = Query(default="hinglish"),
+    max_mdr_cap_pct: float = Query(default=1.5, ge=0.0, le=3.0),
 ) -> dict[str, Any]:
     """Return localized Soundbox AI CFO brief."""
-    return generate_soundbox_brief(merchant_id=merchant_id, language=language)
+    return generate_soundbox_brief(
+        merchant_id=merchant_id,
+        language=language,
+        max_mdr_cap_pct=max_mdr_cap_pct,
+    )
