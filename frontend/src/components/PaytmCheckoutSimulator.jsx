@@ -13,6 +13,7 @@ import {
   AlertCircle,
   LifeBuoy,
   XCircle,
+  Bot,
 } from 'lucide-react';
 import { playSoundboxChimeAndSpeak } from '../utils/soundboxAudio';
 import { CheckoutChatbot } from './CheckoutChatbot';
@@ -61,6 +62,7 @@ export function PaytmCheckoutSimulator({
   const [paymentReceipt, setPaymentReceipt] = useState(null);
   const [showRescue, setShowRescue] = useState(false);
   const [paying, setPaying] = useState(false);
+  const [chatOpen, setChatOpen] = useState(false);
 
   const aiEnabled = strategy === 'ai';
   const rails = optimization?.rails || [];
@@ -94,9 +96,8 @@ export function PaytmCheckoutSimulator({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left: Scenario Controls & Smart Assist Chatbot */}
-      <div className="lg:col-span-5 space-y-4">
-        <div className="bg-white rounded-2xl border border-[#DCE7F7] p-5 shadow-sm space-y-4">
+      {/* Left: Scenario & ML Controls */}
+      <div className="lg:col-span-5 bg-white rounded-2xl border border-[#DCE7F7] p-5 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="w-4 h-4 text-[#00BAF2]" />
@@ -273,37 +274,11 @@ export function PaytmCheckoutSimulator({
             <p className="text-[#475467] leading-relaxed">{optimization.decision_summary}</p>
           </div>
         )}
-        </div>
-
-        {/* Instant Live-Math Checkout Assistant */}
-        <CheckoutChatbot
-          cartValue={cartValue}
-          strategy={strategy}
-          maxMdrCap={maxMdrCap}
-          dpdpConsent={dpdpConsent}
-          optimization={optimization}
-          selectedProfile={selectedProfile}
-          onSelectRail={(railId) => {
-            resetCheckout();
-            setSelectedRailId(railId);
-          }}
-          onOpenRescue={() => {
-            setPaymentReceipt(null);
-            setShowRescue(true);
-          }}
-          onChangeStrategy={(nextStrategy) => {
-            resetCheckout();
-            setSelectedRailId(null);
-            onChangeStrategy(nextStrategy);
-          }}
-          onPayRail={(railId) => handlePay(railId)}
-          paying={paying}
-        />
       </div>
 
       {/* Right: Authentic Paytm Mobile Checkout Sheet */}
       <div className="lg:col-span-7 flex justify-center">
-        <div className="w-full max-w-[460px] rounded-[28px] overflow-hidden border-[6px] border-[#0F172A] bg-[#F5F8FD] shadow-[0_20px_50px_rgba(0,41,112,0.18)]">
+        <div className="relative w-full max-w-[460px] rounded-[28px] overflow-hidden border-[6px] border-[#0F172A] bg-[#F5F8FD] shadow-[0_20px_50px_rgba(0,41,112,0.18)]">
           {/* Paytm Navy Top Bar */}
           <div className="bg-gradient-to-r from-[#002970] to-[#003E9E] px-5 pt-4 pb-5 text-white">
             <div className="flex items-center justify-between">
@@ -339,7 +314,7 @@ export function PaytmCheckoutSimulator({
           </div>
 
           {/* Checkout Body */}
-          <div className="p-4 space-y-3">
+          <div className="p-4 pb-20 space-y-3">
             {paymentReceipt ? (
               <div className="bg-white rounded-2xl border border-[#A7F3D0] p-5 text-center space-y-3">
                 <div className="w-14 h-14 mx-auto rounded-full bg-[#ECFDF5] flex items-center justify-center">
@@ -602,6 +577,65 @@ export function PaytmCheckoutSimulator({
               </>
             )}
           </div>
+
+          {/* Floating In-Phone Smart Assist Logo Button */}
+          {!chatOpen && (
+            <button
+              type="button"
+              onClick={() => setChatOpen(true)}
+              aria-label="Open Paytm Smart Assist chatbot"
+              title="Ask Paytm Smart Assist"
+              className="group absolute bottom-3.5 right-3.5 z-20 inline-flex items-center gap-1.5 rounded-full bg-gradient-to-br from-[#002970] to-[#00BAF2] p-2.5 pr-3 text-white shadow-[0_8px_24px_rgba(0,41,112,0.38)] ring-2 ring-white hover:scale-105 active:scale-95 transition cursor-pointer"
+            >
+              <span className="relative flex items-center justify-center">
+                <Bot className="w-5 h-5" />
+                <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[#00D084] ring-2 ring-[#002970]" />
+              </span>
+              <span className="text-[11px] font-extrabold tracking-wide">AI Help</span>
+            </button>
+          )}
+
+          {/* In-Phone Chatbot Pop-Up Sheet */}
+          {chatOpen && (
+            <div
+              className="absolute inset-0 z-30 bg-[#0F172A]/40 backdrop-blur-[1px] flex flex-col justify-end p-2.5"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setChatOpen(false);
+              }}
+            >
+              <div className="h-[88%] w-full">
+                <CheckoutChatbot
+                  cartValue={cartValue}
+                  strategy={strategy}
+                  maxMdrCap={maxMdrCap}
+                  dpdpConsent={dpdpConsent}
+                  optimization={optimization}
+                  selectedProfile={selectedProfile}
+                  onSelectRail={(railId) => {
+                    resetCheckout();
+                    setSelectedRailId(railId);
+                    setChatOpen(false);
+                  }}
+                  onOpenRescue={() => {
+                    setPaymentReceipt(null);
+                    setShowRescue(true);
+                    setChatOpen(false);
+                  }}
+                  onChangeStrategy={(nextStrategy) => {
+                    resetCheckout();
+                    setSelectedRailId(null);
+                    onChangeStrategy(nextStrategy);
+                  }}
+                  onPayRail={(railId) => {
+                    setChatOpen(false);
+                    handlePay(railId);
+                  }}
+                  paying={paying}
+                  onClose={() => setChatOpen(false)}
+                />
+              </div>
+            </div>
+          )}
         </div>
       </div>
     </div>

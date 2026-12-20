@@ -7,6 +7,7 @@ import {
   ArrowRight,
   LifeBuoy,
   CheckCircle2,
+  X,
 } from 'lucide-react';
 
 const QUICK_PROMPTS = [
@@ -622,6 +623,7 @@ export function CheckoutChatbot({
   onChangeStrategy,
   onPayRail,
   paying,
+  onClose,
 }) {
   const [messages, setMessages] = useState(() => [
     buildWelcomeMessage(cartValue, optimization, strategy),
@@ -686,14 +688,18 @@ export function CheckoutChatbot({
   };
 
   return (
-    <div className="bg-white rounded-2xl border border-[#DCE7F7] shadow-sm overflow-hidden">
+    <div
+      className={`bg-white border border-[#DCE7F7] shadow-sm overflow-hidden flex flex-col ${
+        onClose ? 'rounded-2xl h-full shadow-2xl' : 'rounded-2xl'
+      }`}
+    >
       {/* Header */}
-      <div className="bg-gradient-to-r from-[#002970] to-[#003E9E] px-4 py-2.5 flex items-center justify-between text-white">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-white/15 flex items-center justify-center">
+      <div className="bg-gradient-to-r from-[#002970] to-[#003E9E] px-3.5 py-2.5 flex items-center justify-between text-white shrink-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <div className="w-7 h-7 rounded-lg bg-white/15 flex items-center justify-center shrink-0">
             <Bot className="w-4 h-4 text-[#00BAF2]" />
           </div>
-          <div>
+          <div className="min-w-0">
             <div className="text-xs font-extrabold leading-tight flex items-center gap-1.5">
               Paytm Smart Assist
               <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[#00B87C]/25 text-[#A7F3D0]">
@@ -701,25 +707,40 @@ export function CheckoutChatbot({
                 Live Math
               </span>
             </div>
-            <div className="text-[10px] text-[#B8D4F8]">
-              Rich checkout Q&amp;A (English / Hinglish) • {QUICK_PROMPTS.length} quick topics
+            <div className="text-[10px] text-[#B8D4F8] truncate">
+              Rich checkout Q&amp;A (English / Hinglish) • {QUICK_PROMPTS.length} topics
             </div>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={resetChat}
-          title="Reset chat"
-          className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 transition cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={resetChat}
+            title="Reset chat"
+            className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-white/90 transition cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+          {onClose && (
+            <button
+              type="button"
+              onClick={onClose}
+              title="Close assistant"
+              aria-label="Close assistant"
+              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/25 text-white transition cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Message Feed */}
       <div
         ref={scrollRef}
-        className="p-3 space-y-2.5 max-h-[320px] overflow-y-auto bg-[#FAFBFD]"
+        className={`p-3 space-y-2.5 overflow-y-auto bg-[#FAFBFD] ${
+          onClose ? 'flex-1 min-h-0' : 'max-h-[320px]'
+        }`}
       >
         {messages.map((msg) => (
           <div
@@ -816,7 +837,7 @@ export function CheckoutChatbot({
       </div>
 
       {/* Quick Prompts (12 questions, cleanly wrapped) */}
-      <div className="px-3 py-2 bg-white border-t border-[#EFF4FA]">
+      <div className="px-3 py-2 bg-white border-t border-[#EFF4FA] shrink-0">
         <div className="text-[9px] font-bold uppercase tracking-wider text-[#64748B] mb-1.5">
           Quick Questions
         </div>
@@ -840,7 +861,7 @@ export function CheckoutChatbot({
           e.preventDefault();
           sendMessage();
         }}
-        className="px-3 pb-3 pt-1.5 bg-white flex items-center gap-2"
+        className="px-3 pb-3 pt-1.5 bg-white flex items-center gap-2 shrink-0"
       >
         <input
           type="text"
