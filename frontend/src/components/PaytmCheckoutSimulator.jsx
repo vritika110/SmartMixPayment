@@ -13,7 +13,6 @@ import {
   AlertCircle,
   LifeBuoy,
   XCircle,
-  Sliders,
 } from 'lucide-react';
 import { playSoundboxChimeAndSpeak } from '../utils/soundboxAudio';
 
@@ -51,11 +50,8 @@ export function PaytmCheckoutSimulator({
   strategy,
   onChangeStrategy,
   maxMdrCap,
-  onChangeMaxMdrCap,
   dpdpConsent,
   onToggleDpdp,
-  isWeekend,
-  onToggleWeekend,
   optimization,
   loading,
   onCompletePayment,
@@ -225,62 +221,22 @@ export function PaytmCheckoutSimulator({
           </div>
         </div>
 
-        {/* MDR Cap Guardrail + DPDP + Weekend */}
-        <div className="space-y-2.5 pt-1">
-          <div className="rounded-xl bg-[#FAFBFD] border border-[#DCE7F7] px-3 py-2">
-            <div className="flex items-center justify-between text-[11px] mb-1">
-              <span className="font-semibold text-[#002970] flex items-center gap-1.5">
-                <Sliders className="w-3.5 h-3.5 text-[#00BAF2]" />
-                Merchant Max MDR Cap
-              </span>
-              <span className="font-extrabold text-[#002970]">&le; {maxMdrCap.toFixed(1)}%</span>
-            </div>
-            <input
-              type="range"
-              min={0}
-              max={2}
-              step={0.1}
-              value={maxMdrCap}
-              onChange={(e) => {
-                resetCheckout();
-                setSelectedRailId(null);
-                onChangeMaxMdrCap(Number(e.target.value));
-              }}
-              className="w-full accent-[#002970] cursor-pointer"
-            />
-          </div>
-
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                resetCheckout();
-                onToggleDpdp(!dpdpConsent);
-              }}
-              className={`rounded-xl py-2 px-2 text-[11px] font-bold border transition cursor-pointer ${
-                dpdpConsent
-                  ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
-                  : 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]'
-              }`}
-            >
-              DPDP: {dpdpConsent ? 'ON' : 'Minimal'}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                resetCheckout();
-                onToggleWeekend(!isWeekend);
-              }}
-              className={`rounded-xl py-2 px-2 text-[11px] font-bold border transition cursor-pointer ${
-                isWeekend
-                  ? 'bg-[#E8F7FD] text-[#002970] border-[#00BAF2]'
-                  : 'bg-[#F8FAFC] text-[#475467] border-[#E2E8F0]'
-              }`}
-            >
-              {isWeekend ? 'Weekend' : 'Weekday'}
-            </button>
-          </div>
+        {/* DPDP Consent Toggle */}
+        <div className="pt-1">
+          <button
+            type="button"
+            onClick={() => {
+              resetCheckout();
+              onToggleDpdp(!dpdpConsent);
+            }}
+            className={`w-full rounded-xl py-2 px-3 text-[11px] font-bold border transition cursor-pointer ${
+              dpdpConsent
+                ? 'bg-[#ECFDF5] text-[#047857] border-[#A7F3D0]'
+                : 'bg-[#FEF3C7] text-[#92400E] border-[#FDE68A]'
+            }`}
+          >
+            DPDP: {dpdpConsent ? 'ON' : 'Minimal'}
+          </button>
         </div>
 
         {/* Judge 3-Way Telemetry Box */}

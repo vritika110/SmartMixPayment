@@ -333,14 +333,8 @@ export default function App() {
             strategy={strategy}
             onChangeStrategy={setStrategy}
             maxMdrCap={maxMdrCap}
-            onChangeMaxMdrCap={(val) => {
-              setMaxMdrCap(val);
-              setRuleApplied(false);
-            }}
             dpdpConsent={dpdpConsent}
             onToggleDpdp={setDpdpConsent}
-            isWeekend={isWeekend}
-            onToggleWeekend={setIsWeekend}
             optimization={optimization}
             loading={optimizing}
             onCompletePayment={handleCompletePayment}
