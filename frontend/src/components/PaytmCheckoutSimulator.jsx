@@ -15,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { playSoundboxChimeAndSpeak } from '../utils/soundboxAudio';
+import { CheckoutChatbot } from './CheckoutChatbot';
 
 const QUICK_TICKETS = [450, 1650, 4800, 18500, 32000];
 const STRATEGY_OPTIONS = [
@@ -93,8 +94,9 @@ export function PaytmCheckoutSimulator({
 
   return (
     <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-      {/* Left: Scenario & ML Controls */}
-      <div className="lg:col-span-5 bg-white rounded-2xl border border-[#DCE7F7] p-5 shadow-sm space-y-4">
+      {/* Left: Scenario Controls & Smart Assist Chatbot */}
+      <div className="lg:col-span-5 space-y-4">
+        <div className="bg-white rounded-2xl border border-[#DCE7F7] p-5 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="w-4 h-4 text-[#00BAF2]" />
@@ -271,6 +273,32 @@ export function PaytmCheckoutSimulator({
             <p className="text-[#475467] leading-relaxed">{optimization.decision_summary}</p>
           </div>
         )}
+        </div>
+
+        {/* Instant Live-Math Checkout Assistant */}
+        <CheckoutChatbot
+          cartValue={cartValue}
+          strategy={strategy}
+          maxMdrCap={maxMdrCap}
+          dpdpConsent={dpdpConsent}
+          optimization={optimization}
+          selectedProfile={selectedProfile}
+          onSelectRail={(railId) => {
+            resetCheckout();
+            setSelectedRailId(railId);
+          }}
+          onOpenRescue={() => {
+            setPaymentReceipt(null);
+            setShowRescue(true);
+          }}
+          onChangeStrategy={(nextStrategy) => {
+            resetCheckout();
+            setSelectedRailId(null);
+            onChangeStrategy(nextStrategy);
+          }}
+          onPayRail={(railId) => handlePay(railId)}
+          paying={paying}
+        />
       </div>
 
       {/* Right: Authentic Paytm Mobile Checkout Sheet */}
